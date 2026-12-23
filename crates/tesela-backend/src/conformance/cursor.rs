@@ -364,7 +364,7 @@ impl Harness<'_> {
             hex_cursor(&serde_json::to_vec(&payload).unwrap_or_default())
         };
         let cases = [
-            ("non-hex", token("not hex at all"), "hex"),
+            ("non-hex", "not hex at all".to_string().into(), "hex"),
             ("not JSON", hex_cursor(b"not json"), "payload"),
             ("unknown version", mutated("v", 99.into()), "version"),
             (
@@ -372,7 +372,7 @@ impl Harness<'_> {
                 mutated("s", serde_json::json!([])),
                 "sort slots",
             ),
-            ("empty", token(""), "empty"),
+            ("empty", String::new().into(), "empty"),
         ];
         for (case, cursor, needle) in cases {
             expect_validation(
@@ -415,11 +415,5 @@ impl Harness<'_> {
 }
 
 fn hex_cursor(bytes: &[u8]) -> Cursor {
-    token(&hex::encode(bytes))
-}
-
-/// Wrap caller-supplied text; wrapping never fails, decoding validates.
-fn token(text: &str) -> Cursor {
-    text.parse()
-        .unwrap_or_else(|_| unreachable!("wrapping token text is infallible"))
+    hex::encode(bytes).into()
 }

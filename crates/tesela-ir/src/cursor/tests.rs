@@ -57,7 +57,7 @@ fn round_trips_values_nulls_and_missing() {
         assert_eq!(position.values[0], a.filter(|value| !value.is_null()));
         assert_eq!(position.values[1], b.filter(|value| !value.is_null()));
         assert_eq!(position.compare(&last, &sort), Ordering::Equal);
-        assert_eq!(cursor.to_string().parse::<Cursor>().unwrap(), cursor);
+        assert_eq!(Cursor::from(String::from(cursor.clone())), cursor);
     }
 }
 

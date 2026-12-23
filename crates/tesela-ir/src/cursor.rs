@@ -17,7 +17,6 @@
 
 use std::cmp::Ordering;
 use std::fmt;
-use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -51,13 +50,17 @@ impl fmt::Display for Cursor {
     }
 }
 
-impl FromStr for Cursor {
-    type Err = Error;
-
+impl From<String> for Cursor {
     /// Wrap caller-supplied token text. The text is validated by
     /// [`Cursor::decode`], where scope, filter and sort are known.
-    fn from_str(token: &str) -> Result<Self, Error> {
-        Ok(Self(token.to_owned()))
+    fn from(token: String) -> Self {
+        Self(token)
+    }
+}
+
+impl From<Cursor> for String {
+    fn from(cursor: Cursor) -> Self {
+        cursor.0
     }
 }
 

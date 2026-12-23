@@ -437,7 +437,7 @@ fn a_limit_above_the_maximum_is_rejected_not_clamped() -> Result<(), Error> {
         &fixture.context,
         &name("member"),
         Query {
-            cursor: Some("".parse()?),
+            cursor: Some(String::new().into()),
             ..Query::default()
         },
     );

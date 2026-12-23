@@ -10,6 +10,7 @@
 ### Breaking
 
 - `ObjectType::primary_key` is a list and may be empty. Several properties can identify a record together, whose `Key::Tuple` is an array on the wire. An object type with no key can be filtered, sorted, aggregated and reached by a link, but its records cannot be fetched, changed or paged past the first page. Rust derives take `key = id`, `key(a, b)` or nothing, with `Object::Key` following as a scalar, a tuple or `()`; Python takes `key="id"`, `key=("a", "b")` or nothing. `Backend::batch`, `native_page` and `KeysetPosition::to_filter` take the key as a slice of names, and arrays project to `Key::Tuple` instead of `Key::Bytes`.
+- `Cursor` converts to and from `String` with `From`; `FromStr`, which could never fail, is gone.
 - `Page` has `truncated`: more rows match and no cursor can reach them, which happens only without a key.
 - `LinkType::cardinality` is optional and gains `many_to_one`. Absent means unknown, and an unknown side is treated as one that may repeat. The Rust and Python facades spell the four cardinalities in full and default to unknown.
 - Numbers compare, hash and group by magnitude: `5`, `5.0` and an unsigned `5` are equal, and integers beyond 2^53 compare exactly with floats. Before, every integer sorted before every float and negative floats sorted backwards, so `3.5 > 5` held.

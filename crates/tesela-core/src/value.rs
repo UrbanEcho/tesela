@@ -5,14 +5,16 @@ use std::cmp::Ordering;
 use std::fmt;
 use std::ops::Deref;
 
+use crate::number::Number;
+
 /// A thin newtype around `serde_json::Value` that provides [`Ord`] support
 /// so that values can be used as keys in `BTreeMap` when needed.
 ///
 /// `Value` has a total order, consistent with its equality. Variants order as
 /// `null < bool < number < string < array < object`; within a variant, values
-/// compare naturally (arrays by length, then element-wise; objects by length,
-/// then entry-wise in key order).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// compare naturally (numbers by magnitude, so `5` equals `5.0`; arrays by
+/// length, then element-wise; objects by length, then entry-wise in key order).
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(transparent)]
 #[repr(transparent)]
 pub struct Value(pub serde_json::Value);
@@ -134,6 +136,14 @@ impl From<bool> for Value {
     }
 }
 
+impl PartialEq for Value {
+    fn eq(&self, other: &Self) -> bool {
+        cmp_json(&self.0, &other.0).is_eq()
+    }
+}
+
+impl Eq for Value {}
+
 impl PartialOrd for Value {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
@@ -164,7 +174,9 @@ fn cmp_json(left: &serde_json::Value, right: &serde_json::Value) -> Ordering {
     match (left, right) {
         (Json::Null, Json::Null) => Ordering::Equal,
         (Json::Bool(left), Json::Bool(right)) => left.cmp(right),
-        (Json::Number(left), Json::Number(right)) => cmp_number(left, right),
+        (Json::Number(left), Json::Number(right)) => {
+            Number::from_json(left).compare(Number::from_json(right))
+        }
         (Json::String(left), Json::String(right)) => left.cmp(right),
         (Json::Array(left), Json::Array(right)) => left
             .len()
@@ -214,48 +226,10 @@ fn cmp_slices(left: &[serde_json::Value], right: &[serde_json::Value]) -> Orderi
     }
 }
 
-/// Compare JSON numbers without collapsing distinct JSON representations.
-/// This keeps `Ord` consistent with `Eq`: `1`, an unsigned integer outside the
-/// signed range, and `1.0` occupy distinct variants even when their numeric
-/// magnitudes can be represented by the same float.
-fn cmp_number(left: &serde_json::Number, right: &serde_json::Number) -> Ordering {
-    enum NumberRef {
-        Signed(i64),
-        Unsigned(u64),
-        Float(u64),
-    }
-    impl NumberRef {
-        const fn rank(&self) -> u8 {
-            match self {
-                Self::Signed(_) => 0,
-                Self::Unsigned(_) => 1,
-                Self::Float(_) => 2,
-            }
-        }
-    }
-    fn classify(value: &serde_json::Number) -> NumberRef {
-        if let Some(value) = value.as_i64() {
-            NumberRef::Signed(value)
-        } else if let Some(value) = value.as_u64() {
-            NumberRef::Unsigned(value)
-        } else {
-            NumberRef::Float(value.as_f64().unwrap_or(f64::NAN).to_bits())
-        }
-    }
-    let left = classify(left);
-    let right = classify(right);
-    match (&left, &right) {
-        (NumberRef::Signed(left), NumberRef::Signed(right)) => left.cmp(right),
-        (NumberRef::Unsigned(left), NumberRef::Unsigned(right)) => left.cmp(right),
-        (NumberRef::Float(left), NumberRef::Float(right)) => left.cmp(right),
-        _ => left.rank().cmp(&right.rank()),
-    }
-}
-
 impl Ord for Value {
     /// Compare two values without allocating.
     ///
-    /// Ordering, equality, and hashing use the same exact JSON semantics.
+    /// Ordering, equality and hashing agree: equal values hash equally.
     fn cmp(&self, other: &Self) -> Ordering {
         cmp_json(&self.0, &other.0)
     }
@@ -283,26 +257,32 @@ impl From<Vec<Value>> for Value {
 
 impl std::hash::Hash for Value {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        // Hash based on the JSON type tag and content.
-        std::mem::discriminant(&self.0).hash(state);
-        match &self.0 {
-            serde_json::Value::Null => {}
-            serde_json::Value::Bool(b) => b.hash(state),
-            serde_json::Value::Number(n) => {
-                if let Some(i) = n.as_i64() {
-                    i.hash(state);
-                } else if let Some(f) = n.as_f64() {
-                    f.to_bits().hash(state);
-                }
+        hash_json(&self.0, state);
+    }
+}
+
+/// Hash a raw JSON value consistently with [`cmp_json`].
+fn hash_json<H: std::hash::Hasher>(value: &serde_json::Value, state: &mut H) {
+    use std::hash::Hash;
+    state.write_u8(rank(value));
+    match value {
+        serde_json::Value::Null => {}
+        serde_json::Value::Bool(value) => value.hash(state),
+        serde_json::Value::Number(value) => {
+            state.write_u64(Number::from_json(value).hash_word());
+        }
+        serde_json::Value::String(value) => value.hash(state),
+        serde_json::Value::Array(items) => {
+            items.len().hash(state);
+            for item in items {
+                hash_json(item, state);
             }
-            serde_json::Value::String(s) => s.hash(state),
-            serde_json::Value::Array(arr) => arr.hash(state),
-            serde_json::Value::Object(map) => {
-                map.len().hash(state);
-                for (k, v) in map.iter() {
-                    k.hash(state);
-                    v.hash(state);
-                }
+        }
+        serde_json::Value::Object(entries) => {
+            entries.len().hash(state);
+            for (key, value) in entries {
+                key.hash(state);
+                hash_json(value, state);
             }
         }
     }

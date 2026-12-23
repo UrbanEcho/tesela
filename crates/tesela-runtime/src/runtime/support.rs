@@ -88,48 +88,6 @@ pub(super) fn ensure_approval(
     }
 }
 
-pub(super) fn check_query(object: &CompiledObjectType, query: &Query) -> Result<(), Error> {
-    if let Some(cursor) = &query.cursor {
-        cursor.check_token()?;
-    }
-    if let Some(filter) = &query.filter {
-        compile_filter(object, filter)?;
-    }
-    for sort in &query.sort {
-        if object.property(&sort.property).is_none() {
-            return Err(Error::unknown_property(object, &sort.property));
-        }
-    }
-    check_fields(object, query.fields.as_deref())
-}
-
-/// Reject a sort on a property the caller may not read.
-///
-/// A keyset cursor carries the last row's sort values, so sorting by a
-/// redacted property would hand those values back through `next_cursor`.
-pub(super) fn check_sort_readable(sort: &[Sort], redactions: &[ApiName]) -> Result<(), Error> {
-    match sort.iter().find(|item| redactions.contains(&item.property)) {
-        Some(item) => Err(Error::policy_denied(format!(
-            "cannot sort by '{}': the property is redacted for this caller",
-            item.property
-        ))),
-        None => Ok(()),
-    }
-}
-
-/// Reject a field projection that names an undeclared property.
-pub(super) fn check_fields(
-    object: &CompiledObjectType,
-    fields: Option<&[ApiName]>,
-) -> Result<(), Error> {
-    for field in fields.unwrap_or_default() {
-        if object.property(field).is_none() {
-            return Err(Error::unknown_property(object, field));
-        }
-    }
-    Ok(())
-}
-
 /// Keep only the requested properties, always preserving the primary key.
 pub(super) fn project_fields(
     records: &mut [Record],

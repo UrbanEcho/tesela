@@ -4,9 +4,10 @@
 //! joins an existing group allocates nothing. Only the group state and the
 //! running extrema are retained, never the rows.
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
 
-use tesela_core::{ApiName, Key, Value, hash_values};
+use tesela_core::{ApiName, Error, Key, Value, hash_values};
 use tesela_ir::{AggregateResult, Record};
 
 use crate::residual::RowAccess;
@@ -14,41 +15,119 @@ use crate::{AggregateQuery, Aggregation, AggregationFunction};
 
 const NONE: u32 = u32::MAX;
 
+/// Running state of one aggregation, holding only what its function needs.
+///
+/// Missing values are ignored, as every SQL engine does: they are not counted,
+/// they never win an extremum, and an aggregate that saw no value is `null`.
+#[derive(Clone)]
+enum State {
+    /// Every row.
+    Rows(u64),
+    /// Rows where the property is present.
+    Present(u64),
+    /// Integers add exactly; floats only join at the end.
+    Total(Total),
+    Average(Total),
+    /// The extremum kept when a candidate compares as the ordering.
+    Extremum(Ordering, Option<Value>),
+}
+
 #[derive(Default, Clone)]
-struct State {
+struct Total {
     count: u64,
-    numeric_count: u64,
-    sum: f64,
-    min: Option<Value>,
-    max: Option<Value>,
+    integers: i128,
+    floats: Option<f64>,
+}
+
+impl Total {
+    fn add(&mut self, value: &Value) -> Result<(), Error> {
+        if let Some(integer) = value.as_i64() {
+            self.integers += i128::from(integer);
+        } else if let Some(integer) = value.0.as_u64() {
+            self.integers += i128::from(integer);
+        } else if let Some(float) = value.as_f64() {
+            *self.floats.get_or_insert(0.0) += float;
+        } else {
+            return Err(Error::unsupported(
+                "sum and avg need JSON numbers; aggregate decimal text in a backend that does it natively",
+            ));
+        }
+        self.count += 1;
+        Ok(())
+    }
+
+    fn sum(&self) -> Result<Value, Error> {
+        if self.count == 0 {
+            return Ok(Value::null());
+        }
+        if let Some(floats) = self.floats {
+            return finite(self.integers as f64 + floats);
+        }
+        i64::try_from(self.integers)
+            .map(Value::integer)
+            .or_else(|_| {
+                u64::try_from(self.integers).map(|sum| Value::new(serde_json::Value::from(sum)))
+            })
+            .map_err(|_| Error::validation("sum exceeds the 64-bit integer range"))
+    }
+
+    fn average(&self) -> Result<Value, Error> {
+        if self.count == 0 {
+            return Ok(Value::null());
+        }
+        finite((self.integers as f64 + self.floats.unwrap_or(0.0)) / self.count as f64)
+    }
+}
+
+/// JSON has no infinity, so an overflowing float would silently become `null`.
+fn finite(value: f64) -> Result<Value, Error> {
+    if value.is_finite() {
+        Ok(Value::float(value))
+    } else {
+        Err(Error::validation("aggregate exceeds the float range"))
+    }
 }
 
 impl State {
-    fn add(&mut self, value: Option<&Value>) {
-        self.count += 1;
-        let Some(value) = value else { return };
-        if let Some(number) = value.as_f64() {
-            self.sum += number;
-            self.numeric_count += 1;
-        }
-        if self.min.as_ref().is_none_or(|current| value < current) {
-            self.min = Some(value.clone());
-        }
-        if self.max.as_ref().is_none_or(|current| value > current) {
-            self.max = Some(value.clone());
+    fn new(aggregation: &Aggregation) -> Self {
+        match aggregation.function {
+            AggregationFunction::Count if aggregation.property.is_none() => Self::Rows(0),
+            AggregationFunction::Count => Self::Present(0),
+            AggregationFunction::Sum => Self::Total(Total::default()),
+            AggregationFunction::Avg => Self::Average(Total::default()),
+            AggregationFunction::Min => Self::Extremum(Ordering::Less, None),
+            AggregationFunction::Max => Self::Extremum(Ordering::Greater, None),
         }
     }
 
-    fn finish(self, function: AggregationFunction) -> Value {
-        match function {
-            AggregationFunction::Count => Value::integer(self.count as i64),
-            AggregationFunction::Sum => Value::float(self.sum),
-            AggregationFunction::Avg if self.numeric_count > 0 => {
-                Value::float(self.sum / self.numeric_count as f64)
+    fn add(&mut self, value: Option<&Value>) -> Result<(), Error> {
+        if let Self::Rows(count) = self {
+            *count += 1;
+            return Ok(());
+        }
+        let Some(value) = value.filter(|value| !value.is_null()) else {
+            return Ok(());
+        };
+        match self {
+            Self::Rows(count) | Self::Present(count) => *count += 1,
+            Self::Total(total) | Self::Average(total) => total.add(value)?,
+            Self::Extremum(wanted, best) => {
+                if best.as_ref().is_none_or(|best| value.cmp(best) == *wanted) {
+                    *best = Some(value.clone());
+                }
             }
-            AggregationFunction::Avg => Value::null(),
-            AggregationFunction::Min => self.min.unwrap_or_default(),
-            AggregationFunction::Max => self.max.unwrap_or_default(),
+        }
+        Ok(())
+    }
+
+    fn finish(self) -> Result<Value, Error> {
+        match self {
+            Self::Rows(count) | Self::Present(count) => i64::try_from(count)
+                .map(Value::integer)
+                .map_err(|_| Error::validation("count exceeds the 64-bit integer range")),
+            Self::Total(total) => total.sum(),
+            Self::Average(total) => total.average(),
+            Self::Extremum(_, best) => Ok(best.unwrap_or_default()),
         }
     }
 }
@@ -88,13 +167,18 @@ impl<'q, S: Clone> Aggregator<'q, S> {
         }
     }
 
-    pub(crate) fn add<A: RowAccess<Slot = S>>(&mut self, access: &A, row: &A::Row) {
+    pub(crate) fn add<A: RowAccess<Slot = S>>(
+        &mut self,
+        access: &A,
+        row: &A::Row,
+    ) -> Result<(), Error> {
         let hash = hash_values(self.group_slots.iter().map(|slot| access.value(row, slot)));
         let index = self.group_of(access, row, hash);
         let group = &mut self.groups[index];
         for (state, slot) in group.states.iter_mut().zip(&self.value_slots) {
-            state.add(slot.as_ref().and_then(|slot| access.value(row, slot)));
+            state.add(slot.as_ref().and_then(|slot| access.value(row, slot)))?;
         }
+        Ok(())
     }
 
     fn group_of<A: RowAccess<Slot = S>>(&mut self, access: &A, row: &A::Row, hash: u64) -> usize {
@@ -121,40 +205,36 @@ impl<'q, S: Clone> Aggregator<'q, S> {
         let next = self.heads.insert(hash, index as u32).unwrap_or(NONE);
         self.groups.push(Group {
             key,
-            states: vec![State::default(); self.aggregations.len()],
+            states: self.aggregations.iter().map(State::new).collect(),
             next,
         });
         index
     }
 
-    pub(crate) fn finish(mut self) -> AggregateResult {
+    pub(crate) fn finish(mut self) -> Result<AggregateResult, Error> {
         if self.groups.is_empty() && self.fields.is_empty() {
             self.groups.push(Group {
                 key: Vec::new(),
-                states: vec![State::default(); self.aggregations.len()],
+                states: self.aggregations.iter().map(State::new).collect(),
                 next: NONE,
             });
         }
         self.groups.sort_by(|left, right| left.key.cmp(&right.key));
-        AggregateResult {
-            groups: self
-                .groups
-                .into_iter()
-                .map(|group| {
-                    let mut row = BTreeMap::new();
-                    for (field, key) in self.fields.iter().zip(group.key) {
-                        row.insert(field.to_string(), key.to_value());
-                    }
-                    for (aggregation, state) in self.aggregations.iter().zip(group.states) {
-                        row.insert(
-                            aggregation.alias.clone(),
-                            state.finish(aggregation.function),
-                        );
-                    }
-                    row
-                })
-                .collect(),
-        }
+        let groups = self
+            .groups
+            .into_iter()
+            .map(|group| {
+                let mut row = BTreeMap::new();
+                for (field, key) in self.fields.iter().zip(group.key) {
+                    row.insert(field.to_string(), key.to_value());
+                }
+                for (aggregation, state) in self.aggregations.iter().zip(group.states) {
+                    row.insert(aggregation.alias.clone(), state.finish()?);
+                }
+                Ok(row)
+            })
+            .collect::<Result<_, Error>>()?;
+        Ok(AggregateResult { groups })
     }
 }
 
@@ -167,34 +247,31 @@ impl<'q, S: Clone> Aggregator<'q, S> {
 pub struct AggregateAccumulator<'q>(Aggregator<'q, ApiName>);
 
 impl<'q> AggregateAccumulator<'q> {
-    /// Start an aggregation. Grouped fields named in `redactions` are dropped
-    /// from the output groups.
+    /// Start an aggregation.
     #[must_use]
-    pub fn new(query: &'q AggregateQuery, redactions: &[ApiName]) -> Self {
-        let visible = query
-            .group_by
-            .iter()
-            .filter(|field| !redactions.contains(field))
-            .cloned()
-            .collect();
+    pub fn new(query: &'q AggregateQuery) -> Self {
         Self(Aggregator::new(
             &crate::residual::Borrowed::default(),
-            visible,
+            query.group_by.clone(),
             &query.aggregations,
         ))
     }
 
     /// Fold one batch of records into the groups.
-    pub fn extend(&mut self, records: &[Record]) {
+    ///
+    /// Fails when `sum` or `avg` meets a value that is not a number.
+    pub fn extend(&mut self, records: &[Record]) -> Result<(), Error> {
         let access = crate::residual::Borrowed::default();
         for record in records {
-            self.0.add(&access, &record);
+            self.0.add(&access, &record)?;
         }
+        Ok(())
     }
 
     /// Finish the aggregation, ordering groups by their key.
-    #[must_use]
-    pub fn finish(self) -> AggregateResult {
+    ///
+    /// Fails instead of rounding or wrapping when a result does not fit.
+    pub fn finish(self) -> Result<AggregateResult, Error> {
         self.0.finish()
     }
 }
@@ -242,14 +319,16 @@ mod tests {
     #[test]
     fn groups_are_ordered_and_missing_fields_group_as_null() {
         let query = query(&["region"]);
-        let mut accumulator = AggregateAccumulator::new(&query, &[]);
-        accumulator.extend(&[
-            record(1, Some("south"), Some(5)),
-            record(2, None, Some(1)),
-            record(3, Some("north"), None),
-            record(4, Some("south"), Some(7)),
-        ]);
-        let groups = accumulator.finish().groups;
+        let mut accumulator = AggregateAccumulator::new(&query);
+        accumulator
+            .extend(&[
+                record(1, Some("south"), Some(5)),
+                record(2, None, Some(1)),
+                record(3, Some("north"), None),
+                record(4, Some("south"), Some(7)),
+            ])
+            .unwrap();
+        let groups = accumulator.finish().unwrap().groups;
         let regions: Vec<_> = groups.iter().map(|group| group["region"].clone()).collect();
         assert_eq!(
             regions,
@@ -268,27 +347,69 @@ mod tests {
     #[test]
     fn an_empty_ungrouped_aggregation_still_yields_one_row() {
         let query = query(&[]);
-        let groups = AggregateAccumulator::new(&query, &[]).finish().groups;
+        let groups = AggregateAccumulator::new(&query).finish().unwrap().groups;
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0]["n"], Value::integer(0));
         let query = self::query(&["region"]);
         assert!(
-            AggregateAccumulator::new(&query, &[])
+            AggregateAccumulator::new(&query)
                 .finish()
+                .unwrap()
                 .groups
                 .is_empty()
         );
     }
 
+    fn aggregate(values: &[Value], function: AggregationFunction) -> Result<Value, Error> {
+        let query = AggregateQuery {
+            aggregations: vec![Aggregation {
+                function,
+                property: Some(ApiName::new_unchecked("x")),
+                alias: "out".into(),
+            }],
+            ..AggregateQuery::default()
+        };
+        let mut accumulator = AggregateAccumulator::new(&query);
+        for (id, value) in values.iter().enumerate() {
+            let values = BTreeMap::from([(ApiName::new_unchecked("x"), value.clone())]);
+            accumulator.extend(&[Record::new(Key::I64(id as i64), values)])?;
+        }
+        Ok(accumulator.finish()?.groups.remove(0)["out"].clone())
+    }
+
     #[test]
-    fn redacted_group_fields_collapse_into_one_group() {
-        let query = query(&["region"]);
-        let mut accumulator =
-            AggregateAccumulator::new(&query, &[ApiName::new_unchecked("region")]);
-        accumulator.extend(&[record(1, Some("a"), Some(1)), record(2, Some("b"), Some(2))]);
-        let groups = accumulator.finish().groups;
-        assert_eq!(groups.len(), 1);
-        assert!(!groups[0].contains_key("region"));
-        assert_eq!(groups[0]["n"], Value::integer(2));
+    fn missing_values_are_ignored_by_every_function() {
+        use AggregationFunction::{Avg, Count, Max, Min, Sum};
+        let values = [
+            Value::null(),
+            Value::integer(5),
+            Value::float(-1.0),
+            Value::null(),
+        ];
+        assert_eq!(aggregate(&values, Count).unwrap(), Value::integer(2));
+        assert_eq!(aggregate(&values, Sum).unwrap(), Value::integer(4));
+        assert_eq!(aggregate(&values, Avg).unwrap(), Value::integer(2));
+        assert_eq!(aggregate(&values, Min).unwrap(), Value::integer(-1));
+        assert_eq!(aggregate(&values, Max).unwrap(), Value::integer(5));
+        for function in [Sum, Avg, Min, Max] {
+            assert!(aggregate(&[Value::null()], function).unwrap().is_null());
+        }
+        assert_eq!(
+            aggregate(&[Value::null()], Count).unwrap(),
+            Value::integer(0)
+        );
+    }
+
+    #[test]
+    fn integer_sums_are_exact_or_an_error() {
+        let sum = |values: &[Value]| aggregate(values, AggregationFunction::Sum);
+        let large = Value::integer(9_007_199_254_740_993);
+        assert_eq!(sum(std::slice::from_ref(&large)).unwrap(), large);
+        let most = Value::integer(i64::MAX);
+        let unsigned = Value::new(serde_json::Value::from(i64::MAX as u64 * 2));
+        assert_eq!(sum(&[most.clone(), most.clone()]).unwrap(), unsigned);
+        assert!(sum(&[most.clone(), most.clone(), most]).is_err());
+        assert!(sum(&[Value::float(f64::MAX), Value::float(f64::MAX)]).is_err());
+        assert!(sum(&[Value::string("12.5")]).is_err());
     }
 }

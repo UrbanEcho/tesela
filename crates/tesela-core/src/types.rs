@@ -47,6 +47,26 @@ pub enum DataType {
     Vector(u32),
 }
 
+impl DataType {
+    /// Whether values can be added and averaged.
+    #[must_use]
+    pub const fn is_numeric(self) -> bool {
+        matches!(
+            self,
+            Self::Integer | Self::BigInt | Self::Float | Self::Decimal
+        )
+    }
+
+    /// Whether values have a meaningful order, for ranges and extrema.
+    #[must_use]
+    pub const fn is_ordered(self) -> bool {
+        !matches!(
+            self,
+            Self::Json | Self::Geometry | Self::Array | Self::Vector(_)
+        )
+    }
+}
+
 /// Filter comparison operators for query predicates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

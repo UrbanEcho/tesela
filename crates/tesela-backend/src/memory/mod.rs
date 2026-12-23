@@ -304,10 +304,10 @@ impl Backend for MemoryBackend {
                 .as_ref()
                 .is_none_or(|filter| filter.matches(&access, &row))
             {
-                aggregator.add(&access, &row);
+                aggregator.add(&access, &row)?;
             }
         }
-        Ok(aggregator.finish())
+        aggregator.finish()
     }
 }
 

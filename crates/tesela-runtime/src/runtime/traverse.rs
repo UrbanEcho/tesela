@@ -171,6 +171,13 @@ impl Runtime {
         context.charge_backend_call()?;
         let keys = resolver.linked_keys(context, link_name, target.api_name(), &query.source_pk)?;
         let target_backend = object_backend(&snapshot, target)?;
+        decision
+            .redactions
+            .extend(target_decision.redactions.iter().cloned());
+        check_identity_visible(target, &decision.redactions)?;
+        check_filter(target, query.filter.as_ref(), &decision.redactions)?;
+        check_sort(target, &query.sort, &decision.redactions)?;
+        check_fields(target, query.fields.as_deref())?;
         let mut base_filter = query.filter;
         for policy in [
             decision.row_filter.clone(),
@@ -179,15 +186,11 @@ impl Runtime {
         .into_iter()
         .flatten()
         {
+            compile_filter(target, &policy)?;
             base_filter = Some(base_filter.map_or(policy.clone(), |existing| {
                 Filter::and(vec![existing, policy])
             }));
         }
-        check_fields(target, query.fields.as_deref())?;
-        decision
-            .redactions
-            .extend(target_decision.redactions.iter().cloned());
-        check_sort_readable(&query.sort, &decision.redactions)?;
         if let Some(cursor) = &query.cursor {
             cursor.check_token()?;
         }

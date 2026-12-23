@@ -6,18 +6,16 @@
 //! operations over result pages.
 //!
 //! The point of the type is to make those paths allocation-free and
-//! *consistent*. [`Value`] can do none of this well: its [`Ord`] allocates two
-//! `Vec`s and clones every operand when it compares objects, and it disagrees
-//! with its own [`Eq`] on numbers (`Ord` calls `1` and `1.0` equal, `Eq` calls
-//! them distinct), so a `BTreeMap` keyed by `Value` can behave incoherently.
-//! [`Key`] fixes both: ordering, equality and hashing all agree, and scalar
-//! keys carry no heap allocation beyond a shared `Arc` for strings.
+//! *consistent*. Ordering, equality and hashing all agree with [`Value`]:
+//! numbers compare by magnitude, so `1` and `1.0` are one key. Scalar keys carry
+//! no heap allocation beyond a shared `Arc` for strings.
 
 use std::fmt;
 use std::sync::Arc;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+use crate::number::Number;
 use crate::value::Value;
 
 /// A canonical, hashable, totally-ordered projection of a [`Value`].
@@ -29,7 +27,8 @@ use crate::value::Value;
 ///
 /// Ordering is total and consistent with equality. The variant order is a
 /// deliberate, stable contract (`Null < Bool < Number < String < Bytes`) so that
-/// ordering group keys produces deterministic output.
+/// ordering group keys produces deterministic output. Numbers order by
+/// magnitude across all three representations.
 /// ## Serialization
 ///
 /// A `Key` serializes as the JSON value it was built from — `Key::string("a")`
@@ -38,7 +37,7 @@ use crate::value::Value;
 /// boundary, matching the `Value` it replaced. [`Serialize`] and
 /// [`Deserialize`] are hand-written because `Arc<str>` and `Arc<[u8]>` have no
 /// serde impls; the round trip is exact for every variant.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone)]
 pub enum Key {
     /// JSON `null`.
     Null,
@@ -109,9 +108,7 @@ impl PartialOrd for Bits {
 
 impl Ord for Bits {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        self.get()
-            .partial_cmp(&other.get())
-            .unwrap_or(std::cmp::Ordering::Equal)
+        Number::Float(self.get()).compare(Number::Float(other.get()))
     }
 }
 
@@ -127,7 +124,70 @@ impl fmt::Display for Bits {
     }
 }
 
+impl PartialEq for Key {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl Eq for Key {}
+
+impl PartialOrd for Key {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Key {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        if let (Some(left), Some(right)) = (self.number(), other.number()) {
+            return left.compare(right);
+        }
+        match (self, other) {
+            (Self::Bool(left), Self::Bool(right)) => left.cmp(right),
+            (Self::Str(left), Self::Str(right)) => left.cmp(right),
+            (Self::Bytes(left), Self::Bytes(right)) => left.cmp(right),
+            _ => self.rank().cmp(&other.rank()),
+        }
+    }
+}
+
+impl std::hash::Hash for Key {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        state.write_u8(self.rank());
+        match self {
+            Self::Null => {}
+            Self::Bool(value) => value.hash(state),
+            Self::Str(value) => value.hash(state),
+            Self::Bytes(value) => value.hash(state),
+            Self::I64(_) | Self::U64(_) | Self::F64(_) => {
+                state.write_u64(self.number().map_or(0, Number::hash_word));
+            }
+        }
+    }
+}
+
 impl Key {
+    /// Position of the variant in the key order; every number shares one.
+    pub(crate) const fn rank(&self) -> u8 {
+        match self {
+            Self::Null => 0,
+            Self::Bool(_) => 1,
+            Self::I64(_) | Self::U64(_) | Self::F64(_) => 2,
+            Self::Str(_) => 3,
+            Self::Bytes(_) => 4,
+        }
+    }
+
+    pub(crate) fn number(&self) -> Option<Number> {
+        match self {
+            Self::I64(value) => Some(Number::Signed(*value)),
+            Self::U64(value) => Some(Number::Unsigned(*value)),
+            Self::F64(bits) => Some(Number::Float(bits.get())),
+            _ => None,
+        }
+    }
+
     /// The JSON type name of this key, for diagnostics.
     #[must_use]
     pub const fn type_name(&self) -> &'static str {
@@ -331,150 +391,5 @@ impl fmt::Display for Key {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::collections::hash_map::DefaultHasher;
-    use std::hash::{Hash, Hasher};
-
-    fn hash_of<T: Hash>(value: &T) -> u64 {
-        let mut hasher = DefaultHasher::new();
-        value.hash(&mut hasher);
-        hasher.finish()
-    }
-
-    #[test]
-    fn scalars_project_to_their_natural_variants() {
-        assert_eq!(Key::from(&Value::null()), Key::Null);
-        assert_eq!(Key::from(&Value::bool(true)), Key::Bool(true));
-        assert_eq!(Key::from(&Value::integer(-7)), Key::I64(-7));
-        assert_eq!(Key::from(&Value::string("a")), Key::string("a"));
-        assert_eq!(Key::from(&Value::float(1.5)), Key::float(1.5));
-    }
-
-    #[test]
-    fn ordering_is_consistent_with_equality_for_numbers() {
-        // `Value`'s own `Ord` treats `1` and `1.0` as equal while its `Eq` does
-        // not. `Key` must not inherit that incoherence.
-        let integer = Key::from(&Value::integer(1));
-        let float = Key::from(&Value::float(1.0));
-        assert_ne!(integer, float);
-        assert_ne!(integer.cmp(&float), std::cmp::Ordering::Equal);
-    }
-
-    #[test]
-    fn negative_zero_and_zero_are_the_same_key() {
-        let zero = Key::float(0.0);
-        let negative = Key::float(-0.0);
-        assert_eq!(zero, negative);
-        assert_eq!(hash_of(&zero), hash_of(&negative));
-    }
-
-    #[test]
-    fn every_nan_is_the_same_key() {
-        let plain = Key::float(f64::NAN);
-        let payload = Key::float(f64::from_bits(0x7ff8_0000_dead_beef));
-        assert_eq!(plain, payload);
-        assert_eq!(hash_of(&plain), hash_of(&payload));
-    }
-
-    #[test]
-    fn equality_and_hashing_agree() {
-        let left = Key::from(&Value::string("customer"));
-        let right = Key::from(&Value::string("customer"));
-        assert_eq!(left, right);
-        assert_eq!(hash_of(&left), hash_of(&right));
-    }
-
-    #[test]
-    fn containers_fall_back_to_canonical_bytes() {
-        let array = Key::from(&Value::from(vec![Value::integer(1), Value::integer(2)]));
-        assert!(matches!(array, Key::Bytes(_)));
-        assert_eq!(array.to_string(), "[1,2]");
-    }
-
-    #[test]
-    fn keys_round_trip_back_to_values() {
-        for value in [
-            Value::null(),
-            Value::bool(true),
-            Value::integer(-7),
-            Value::float(1.5),
-            Value::string("acme"),
-            Value::from(vec![Value::integer(1), Value::integer(2)]),
-        ] {
-            let key = Key::from(&value);
-            assert_eq!(
-                key.to_value(),
-                value,
-                "{key:?} did not round-trip back to {value:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn strict_conversion_rejects_unstable_identities() {
-        assert_eq!(Key::identity(&Value::null()), Err(KeyError::NullKey));
-        assert_eq!(Key::identity(&Value::float(1.0)), Err(KeyError::FloatKey));
-        assert_eq!(
-            Key::identity(&Value::from(vec![Value::integer(1)])),
-            Err(KeyError::NotScalar)
-        );
-        assert_eq!(
-            Key::identity(&Value::string("id-1")).expect("a string is a stable identity"),
-            Key::string("id-1")
-        );
-    }
-
-    #[test]
-    fn serialization_is_flat_and_round_trips() {
-        let cases = vec![
-            (Key::Null, "null"),
-            (Key::Bool(true), "true"),
-            (Key::I64(-7), "-7"),
-            (Key::U64(u64::MAX), "18446744073709551615"),
-            (Key::float(1.5), "1.5"),
-            (Key::string("customer_1"), "\"customer_1\""),
-            (
-                Key::from(&Value::from(vec![Value::integer(1), Value::integer(2)])),
-                "[1,2]",
-            ),
-        ];
-        for (key, expected) in cases {
-            let json = serde_json::to_string(&key).expect("key should serialize");
-            assert_eq!(json, expected, "unexpected wire form for {key:?}");
-            let parsed: Key = serde_json::from_str(&json).expect("key should deserialize");
-            assert_eq!(parsed, key, "round trip changed {key:?}");
-        }
-    }
-
-    #[test]
-    fn nested_keys_round_trip_through_a_record_shape() {
-        // The primary key appears nested inside a larger structure on the wire.
-        let original = Key::string("cust_0001");
-        let json = serde_json::to_string(&serde_json::json!({ "id": original }))
-            .expect("record should serialize");
-        assert_eq!(json, r#"{"id":"cust_0001"}"#);
-    }
-
-    #[test]
-    fn variant_order_is_stable() {
-        let mut keys = vec![
-            Key::Bytes(Arc::from(&b"{}"[..])),
-            Key::string("a"),
-            Key::float(1.0),
-            Key::Bool(false),
-            Key::Null,
-        ];
-        keys.sort();
-        assert_eq!(
-            keys,
-            vec![
-                Key::Null,
-                Key::Bool(false),
-                Key::float(1.0),
-                Key::string("a"),
-                Key::Bytes(Arc::from(&b"{}"[..])),
-            ]
-        );
-    }
-}
+#[path = "key_tests.rs"]
+mod tests;

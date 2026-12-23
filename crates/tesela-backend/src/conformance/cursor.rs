@@ -63,11 +63,11 @@ struct Harness<'a> {
     context: ExecutionContext,
 }
 
-fn fail(message: impl Into<String>) -> Error {
+pub(super) fn fail(message: impl Into<String>) -> Error {
     Error::internal(message.into())
 }
 
-fn name(value: &str) -> ApiName {
+pub(super) fn name(value: &str) -> ApiName {
     ApiName::new_unchecked(value)
 }
 
@@ -90,7 +90,7 @@ fn sort_shapes() -> Vec<Vec<Sort>> {
     ]
 }
 
-fn row(id: &str, a: Option<Value>, b: Option<Value>) -> Record {
+pub(super) fn row(id: &str, a: Option<Value>, b: Option<Value>) -> Record {
     let mut values = std::collections::BTreeMap::new();
     values.insert(name("id"), Value::string(id));
     for (property, value) in [("a", a), ("b", b)] {

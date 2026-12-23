@@ -2,7 +2,17 @@
 
 ## Unreleased
 
+### Security
+
+- A property the policy redacts can no longer be inferred. Naming it in a filter, sort, group key, aggregate input or caller precondition is `policy_denied`, in search, traversal, aggregation, mutation, actions and `explain`; before, only sorting was refused, so `max(email)` or `email = guess` revealed it. Mutations return the record without redacted properties, and search and aggregate schemas leave them out.
+- A policy that redacts an object's key denies reading its records, because every record and cursor carries the key. Aggregates still work.
+
 ### Breaking
+
+- Numbers compare, hash and group by magnitude: `5`, `5.0` and an unsigned `5` are equal, and integers beyond 2^53 compare exactly with floats. Before, every integer sorted before every float and negative floats sorted backwards, so `3.5 > 5` held.
+- Filters use three-valued logic, as SQL engines do: comparing a missing or null value is unknown and selects nothing, also under `not`, `ne` and `not_in`. Comparing with a null operand is a validation error that points to `is_null`.
+- Aggregates ignore missing values: `count(property)` counts present values, `min` and `max` never return null while a value exists, and `sum` of no value is null. Integer sums are exact and stay integers; a result that does not fit is an error.
+- Aggregation validates its properties, types and output names, and honors `require_pushdown`. `AggregateAccumulator::new` no longer takes redactions, and `extend` and `finish` return a `Result`.
 
 - Removed `Query.offset`, `TraversalQuery.offset`, the facade `Query::offset` and `.offset()`, the `results.read` `offset` input and `ResultHandle::page(offset, ..)`. `Query` and `TraversalQuery` reject unknown keys, so a leftover `offset` from any client fails loudly.
 - Pagination is keyset-only. The opaque `Cursor` (`Query::after(cursor)`, Python `.after(cursor)`) resumes strictly after a page's last row, and `Page.next_cursor` is typed (`Option<Cursor>`, Python `str | None`, and a `TypedDict` in `_native.pyi`) and absent exactly when no row follows. Python `Traverse` also takes `.after()`.
@@ -19,6 +29,8 @@
 - A cursor has no length bound, so a sort over long values (or long string keys) can always be followed to the last row. Program `$ref` expansion no longer fails when a record guard rejects a long run of backend pages. The `$handle` partial-handle error now points at program `$ref` and `results.read`. `python-test` rebuilds the extension first, and the `_native.pyi` stub imports `NotRequired` and `TypedDict` from `typing_extensions`.
 
 ### Added
+
+- Added `conformance::verify_semantics`, which checks the rows a backend's filters select and the values its aggregates return against a written table.
 
 - Added the opaque keyset `Cursor`, `KeysetPosition` and the shared record order (`Sort`, `SortDirection`, `compare_records`) to `tesela-ir`. Pagination has one mechanism: the requested sort plus a mandatory primary-key tiebreak, where missing and `null` sort together before present values under `Asc`. `tesela-backend` re-exports the order types unchanged.
 - Added `conformance::verify_cursors` and `CursorFixture`, a backend conformance check driven by a seeding hook: cursor walks are complete, unique and in total order for every sort shape and page size, stable under ties and concurrent writes, end with no cursor on the last page, and reject foreign cursors, malformed cursors and non-positive limits. Memory, repository-scan and native adapters all run it.

@@ -258,14 +258,13 @@ fn run_cursor_suite(backend: &dyn RawBackend, shared: &Shared) -> Result<(), Err
         *shared.lock().expect("probe rows") = probe_rows(records)?;
         Ok(())
     };
-    conformance::verify_cursors(
-        backend,
-        &conformance::CursorFixture {
-            object: ApiName::new_unchecked("probe"),
-            primary_key: ApiName::new_unchecked("id"),
-            seed: &seed,
-        },
-    )
+    let fixture = conformance::CursorFixture {
+        object: ApiName::new_unchecked("probe"),
+        primary_key: ApiName::new_unchecked("id"),
+        seed: &seed,
+    };
+    conformance::verify_cursors(backend, &fixture)?;
+    conformance::verify_semantics(backend, &fixture)
 }
 
 /// A native backend over shared rows that honours filter, sort and limit.

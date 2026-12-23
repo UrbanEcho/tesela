@@ -82,6 +82,9 @@ impl Runtime {
                         "state preconditions require an action subject",
                     )
                 })?;
+            for precondition in &request.preconditions {
+                check_filter(subject, Some(precondition), &decision.redactions)?;
+            }
             let values = value_fields(&request.input)?;
             let key = primary_key(subject, &values)?;
             let backend = object_backend(&snapshot, subject)?;

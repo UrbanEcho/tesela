@@ -10,37 +10,18 @@ use std::cmp::Ordering;
 
 use serde_json::Value as Json;
 
-use crate::key::{Bits, Key};
+use crate::key::Key;
+use crate::number::Number;
 use crate::value::Value;
 
-/// Variant rank of the key a JSON value projects to, in [`Key`] order.
-fn value_rank(value: &Json) -> u8 {
+/// Rank of the key a JSON value projects to, matching [`Key::rank`].
+const fn value_rank(value: &Json) -> u8 {
     match value {
         Json::Null => 0,
         Json::Bool(_) => 1,
-        Json::Number(number) => {
-            if number.is_i64() {
-                2
-            } else if number.is_u64() {
-                3
-            } else {
-                4
-            }
-        }
-        Json::String(_) => 5,
-        Json::Array(_) | Json::Object(_) => 6,
-    }
-}
-
-const fn key_rank(key: &Key) -> u8 {
-    match key {
-        Key::Null => 0,
-        Key::Bool(_) => 1,
-        Key::I64(_) => 2,
-        Key::U64(_) => 3,
-        Key::F64(_) => 4,
-        Key::Str(_) => 5,
-        Key::Bytes(_) => 6,
+        Json::Number(_) => 2,
+        Json::String(_) => 3,
+        Json::Array(_) | Json::Object(_) => 4,
     }
 }
 
@@ -53,22 +34,16 @@ impl Key {
     #[must_use]
     pub fn cmp_value(&self, value: &Value) -> Ordering {
         let json = &value.0;
-        let (own, other) = (key_rank(self), value_rank(json));
+        let (own, other) = (self.rank(), value_rank(json));
         if own != other {
             return own.cmp(&other);
         }
         match (self, json) {
             (Self::Null, _) => Ordering::Equal,
             (Self::Bool(left), Json::Bool(right)) => left.cmp(right),
-            (Self::I64(left), Json::Number(right)) => right
-                .as_i64()
-                .map_or(Ordering::Equal, |right| left.cmp(&right)),
-            (Self::U64(left), Json::Number(right)) => right
-                .as_u64()
-                .map_or(Ordering::Equal, |right| left.cmp(&right)),
-            (Self::F64(left), Json::Number(right)) => {
-                left.cmp(&Bits::new(right.as_f64().unwrap_or(f64::NAN)))
-            }
+            (left, Json::Number(right)) => left.number().map_or(Ordering::Equal, |left| {
+                left.compare(Number::from_json(right))
+            }),
             (Self::Str(left), Json::String(right)) => left.as_ref().cmp(right.as_str()),
             _ => self.cmp(&Self::from(value)),
         }
@@ -106,13 +81,13 @@ fn finish(state: u64) -> u64 {
 }
 
 fn hash_key(key: &Key) -> u64 {
-    let tag = u64::from(key_rank(key));
+    let tag = u64::from(key.rank());
     let state = match key {
         Key::Null => mix(0, tag),
         Key::Bool(value) => mix(mix(0, tag), u64::from(*value)),
-        Key::I64(value) => mix(mix(0, tag), *value as u64),
-        Key::U64(value) => mix(mix(0, tag), *value),
-        Key::F64(bits) => mix(mix(0, tag), bits.get().to_bits()),
+        Key::I64(_) | Key::U64(_) | Key::F64(_) => {
+            mix(mix(0, tag), key.number().map_or(0, Number::hash_word))
+        }
         Key::Str(value) => mix_bytes(mix(0, tag), value.as_bytes()),
         Key::Bytes(value) => mix_bytes(mix(0, tag), value),
     };
@@ -124,19 +99,7 @@ fn hash_value(value: &Value) -> u64 {
     let state = match &value.0 {
         Json::Null => mix(0, tag),
         Json::Bool(value) => mix(mix(0, tag), u64::from(*value)),
-        Json::Number(number) => {
-            let word = number.as_i64().map_or_else(
-                || {
-                    number.as_u64().unwrap_or_else(|| {
-                        Bits::new(number.as_f64().unwrap_or(f64::NAN))
-                            .get()
-                            .to_bits()
-                    })
-                },
-                |value| value as u64,
-            );
-            mix(mix(0, tag), word)
-        }
+        Json::Number(number) => mix(mix(0, tag), Number::from_json(number).hash_word()),
         Json::String(value) => mix_bytes(mix(0, tag), value.as_bytes()),
         Json::Array(_) | Json::Object(_) => return hash_key(&Key::from(value)),
     };
@@ -299,6 +262,7 @@ mod tests {
             Value::integer(-3),
             Value::integer(7),
             Value::new(serde_json::Value::from(u64::MAX)),
+            Value::float(7.0),
             Value::float(1.5),
             Value::float(-0.0),
             Value::float(f64::NAN),

@@ -33,6 +33,8 @@ impl Runtime {
             object,
             None,
         )?;
+        check_identity_visible(object_type, &decision.redactions)?;
+        check_query(object_type, query, &decision.redactions)?;
         let mut effective = query.clone();
         if let Some(filter) = decision.row_filter {
             effective = effective.and_filter(filter);

@@ -257,6 +257,7 @@ fn evaluation_agrees_with_projecting_every_value_to_a_key() {
                         .collect();
                     let expected = value
                         .as_ref()
+                        .filter(|value| !value.is_null())
                         .is_some_and(|value| test(Key::from(value).cmp(&key)));
                     assert_eq!(compiled.matches(&row), expected, "{filter:?} on {value:?}");
                 }
@@ -276,12 +277,15 @@ fn evaluation_agrees_with_projecting_every_value_to_a_key() {
                     .iter()
                     .map(|value| (ApiName::from(field), value.clone()))
                     .collect();
+                // A missing value is in neither the set nor its complement.
                 let expected = value
                     .as_ref()
-                    .is_some_and(|value| keys.contains(&Key::from(value)));
-                assert_eq!(compiled.matches(&row), expected, "In on {value:?}");
+                    .filter(|value| !value.is_null())
+                    .map(|value| keys.contains(&Key::from(value)));
+                assert_eq!(compiled.evaluate(&row), expected, "In on {value:?}");
                 if let Some(negated) = &negated {
-                    assert_eq!(negated.matches(&row), !expected, "Not In on {value:?}");
+                    let opposite = expected.map(|matched| !matched);
+                    assert_eq!(negated.evaluate(&row), opposite, "Not In on {value:?}");
                 }
             }
         }

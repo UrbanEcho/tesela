@@ -85,11 +85,14 @@ fn key_schema(object: &CompiledObjectType) -> serde_json::Value {
 }
 
 /// Schema for the property names of an object, used by projections and grouping.
-fn property_names_schema(object: &CompiledObjectType) -> serde_json::Value {
+/// Redacted properties are left out: they can be neither read nor named.
+fn property_names_schema(object: &CompiledObjectType, redactions: &[ApiName]) -> serde_json::Value {
     let names: Vec<&str> = object
         .properties()
         .iter()
-        .map(|property| property.api_name().as_str())
+        .map(CompiledProperty::api_name)
+        .filter(|name| !redactions.contains(name))
+        .map(ApiName::as_str)
         .collect();
     json!({"type": "array", "items": {"type": "string", "enum": names}})
 }
@@ -97,9 +100,10 @@ fn property_names_schema(object: &CompiledObjectType) -> serde_json::Value {
 /// Schema for an object search: the serialized query fields.
 pub(super) fn search_schema(
     object: &CompiledObjectType,
+    redactions: &[ApiName],
     max_query_limit: usize,
 ) -> serde_json::Value {
-    let mut fields = property_names_schema(object);
+    let mut fields = property_names_schema(object, redactions);
     fields["description"] =
         json!("Properties to return; the primary key is always included. Omit for all.");
     json!({
@@ -135,12 +139,15 @@ pub(super) fn search_schema(
 }
 
 /// Schema for a grouped aggregation over one object type.
-pub(super) fn aggregate_schema(object: &CompiledObjectType) -> serde_json::Value {
+pub(super) fn aggregate_schema(
+    object: &CompiledObjectType,
+    redactions: &[ApiName],
+) -> serde_json::Value {
     json!({
         "type": "object",
         "properties": {
             "filter": {"type": "object", "description": "Filter applied before aggregating."},
-            "group_by": property_names_schema(object),
+            "group_by": property_names_schema(object, redactions),
             "aggregations": {
                 "type": "array",
                 "minItems": 1,

@@ -20,12 +20,13 @@ impl Runtime {
         )?;
         ensure_approval(context, object, &decision)?;
         let approval_required = decision.require_approval;
+        check_identity_visible(object_type, &decision.redactions)?;
+        check_query(object_type, &query, &decision.redactions)?;
         if let Some(filter) = decision.row_filter.clone() {
+            compile_filter(object_type, &filter)?;
             query = query.and_filter(filter);
         }
         query.limit = Some(page_limit(query.limit, self.max_query_limit)?);
-        check_query(object_type, &query)?;
-        check_sort_readable(&query.sort, &decision.redactions)?;
         let backend = object_backend(&snapshot, object_type)?;
         context.charge_backend_call()?;
         let mut page = self.search_guarded(context, backend.as_ref(), object, &query)?;
@@ -70,9 +71,11 @@ impl Runtime {
         )?;
         ensure_approval(context, object, &decision)?;
         let approval_required = decision.require_approval;
+        check_identity_visible(object_type, &decision.redactions)?;
         let backend = object_backend(&snapshot, object_type)?;
         context.charge_backend_call()?;
         let mut record = if let Some(policy_filter) = decision.row_filter.clone() {
+            compile_filter(object_type, &policy_filter)?;
             let query = Query {
                 filter: Some(Filter::and(vec![
                     Filter::eq(object_type.primary_key().api_name().clone(), key.to_value()),
@@ -81,7 +84,6 @@ impl Runtime {
                 limit: Some(1),
                 ..Query::default()
             };
-            check_query(object_type, &query)?;
             backend
                 .search(context, object, &query)?
                 .records
@@ -157,6 +159,9 @@ impl Runtime {
                 "mutation requires approval",
             ));
         }
+        for precondition in caller_preconditions(&mutation) {
+            check_filter(object_type, Some(precondition), &decision.redactions)?;
+        }
         let backend = object_backend(&snapshot, object_type)?;
         let mut mutation =
             prepare_mutation(context, backend.as_ref(), object_type, mutation, &decision)?;
@@ -175,7 +180,11 @@ impl Runtime {
             return Err(Error::unsupported("backend does not provide atomic batch"));
         }
         context.charge_backend_call()?;
-        let result = apply_mutation(context, backend.as_ref(), object_type, mutation)?;
+        let mut result = apply_mutation(context, backend.as_ref(), object_type, mutation)?;
+        if check_identity_visible(object_type, &decision.redactions).is_err() {
+            result.record = None;
+        }
+        redact(result.record.as_mut_slice(), &decision.redactions);
         let approval_required = decision.require_approval;
         Ok(self.finish(
             context,

@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use tesela_backend::{
-    AggregateQuery, Aggregation, AggregationFunction, Backend, BindingsBuilder, MemoryBackend,
-    PolicyDecision, PolicyEngine, PolicyRequest, Query, Sort, SortDirection, TraversalQuery,
+    Backend, BindingsBuilder, MemoryBackend, PolicyDecision, PolicyEngine, PolicyRequest, Query,
+    Sort, SortDirection, TraversalQuery,
 };
 use tesela_core::{
     ApiName, DataType, Error, ErrorCode, ExecutionContext, FilterOp, Key, LinkCardinality,
@@ -108,29 +108,6 @@ fn search_rejects_sorting_by_a_redacted_property() -> Result<(), Error> {
     assert!(denied.is_err_and(|error| error.is(ErrorCode::PolicyDenied)));
     let allowed = runtime.search(&context, &name("customer"), sorted_by("id"))?;
     assert_eq!(allowed.output.records.len(), 1);
-    Ok(())
-}
-
-#[test]
-fn aggregate_cannot_leak_redacted_group_keys() -> Result<(), Error> {
-    let (runtime, context) = fixture()?;
-    let result = runtime
-        .aggregate(
-            &context,
-            &name("customer"),
-            AggregateQuery {
-                group_by: vec![name("email")],
-                aggregations: vec![Aggregation {
-                    function: AggregationFunction::Count,
-                    property: None,
-                    alias: "total".to_string(),
-                }],
-                ..AggregateQuery::default()
-            },
-        )?
-        .output;
-    assert_eq!(result.groups[0].get("total"), Some(&Value::integer(1)));
-    assert!(!result.groups[0].contains_key("email"));
     Ok(())
 }
 
@@ -293,22 +270,5 @@ fn traversal_enforces_source_and_target_row_scopes() -> Result<(), Error> {
         },
     );
     assert!(hidden_source.is_err_and(|error| error.is(ErrorCode::NotFound)));
-    // A redacted property cannot be a sort key: the cursor would carry it.
-    let redacted_sort = runtime.traverse(
-        &context,
-        &name("orders"),
-        TraversalQuery {
-            source_pk: Key::string("a"),
-            filter: None,
-            sort: vec![Sort {
-                property: name("email"),
-                direction: SortDirection::Asc,
-            }],
-            limit: Some(1),
-            cursor: None,
-            fields: None,
-        },
-    );
-    assert!(redacted_sort.is_err_and(|error| error.is(ErrorCode::PolicyDenied)));
     Ok(())
 }

@@ -218,13 +218,13 @@ fn the_memory_backend_passes_the_cursor_walk_conformance_suite() {
         }
         Ok(())
     };
-    crate::conformance::verify_cursors(
-        backend.as_ref(),
-        &crate::conformance::CursorFixture {
-            object: name("cursor_walk"),
-            primary_key: name("id"),
-            seed: &seed,
-        },
-    )
-    .expect("conformant cursor walks");
+    let fixture = crate::conformance::CursorFixture {
+        object: name("cursor_walk"),
+        primary_key: name("id"),
+        seed: &seed,
+    };
+    crate::conformance::verify_cursors(backend.as_ref(), &fixture)
+        .expect("conformant cursor walks");
+    crate::conformance::verify_semantics(backend.as_ref(), &fixture)
+        .expect("conformant filters and aggregates");
 }

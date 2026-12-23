@@ -4,6 +4,7 @@ use std::cmp::Ordering;
 use std::sync::Arc;
 
 use tesela_core::like::LikePlan;
+use tesela_core::truth;
 use tesela_core::{ApiName, DataType, Error, FilterOp, Key, KeySet, Value};
 use tesela_ir::Filter;
 
@@ -105,53 +106,48 @@ pub enum CompiledFilter {
 }
 
 impl CompiledFilter {
-    /// Evaluate the closed predicate without failure or per-row allocation.
+    /// Whether the predicate selects a row. Missing data never selects one
+    /// unless the filter asks for it with `IsNull`.
     #[must_use]
     pub fn matches(&self, values: &std::collections::BTreeMap<ApiName, Value>) -> bool {
+        self.evaluate(values) == Some(true)
+    }
+
+    /// Evaluate in three-valued logic, without failure or per-row allocation.
+    /// `None` means a missing value left the outcome unknown.
+    #[must_use]
+    pub fn evaluate(&self, values: &std::collections::BTreeMap<ApiName, Value>) -> Option<bool> {
+        let stored = |field: &FieldRef| field.value_of(values).filter(|item| !item.is_null());
         // Order of the stored value relative to the compiled operand, compared
         // in place so a scanned row never allocates a projected key.
         let order = |field: &FieldRef, expected: &Key| {
-            field
-                .value_of(values)
-                .map(|item| expected.cmp_value(item).reverse())
+            stored(field).map(|item| expected.cmp_value(item).reverse())
+        };
+        let text = |field: &FieldRef, test: &dyn Fn(&str) -> bool| {
+            stored(field).map(|item| item.as_str().is_some_and(test))
         };
         match self {
-            Self::And(items) => items.iter().all(|item| item.matches(values)),
-            Self::Or(items) => items.iter().any(|item| item.matches(values)),
-            Self::Not(item) => !item.matches(values),
-            Self::IsNull(field) => field.value_of(values).is_none_or(Value::is_null),
-            Self::IsNotNull(field) => field.value_of(values).is_some_and(|item| !item.is_null()),
-            Self::Eq(field, expected) => order(field, expected) == Some(Ordering::Equal),
-            Self::Ne(field, expected) => order(field, expected) != Some(Ordering::Equal),
-            Self::Lt(field, expected) => order(field, expected) == Some(Ordering::Less),
-            Self::Lte(field, expected) => order(field, expected).is_some_and(Ordering::is_le),
-            Self::Gt(field, expected) => order(field, expected) == Some(Ordering::Greater),
-            Self::Gte(field, expected) => order(field, expected).is_some_and(Ordering::is_ge),
-            Self::In(field, expected) => field
-                .value_of(values)
-                .is_some_and(|item| expected.contains_value(item)),
-            Self::NotIn(field, expected) => field
-                .value_of(values)
-                .is_none_or(|item| !expected.contains_value(item)),
-            Self::Between(field, low, high) => field
-                .value_of(values)
-                .is_some_and(|item| low.cmp_value(item).is_le() && high.cmp_value(item).is_ge()),
-            Self::Contains(field, expected) => field
-                .value_of(values)
-                .and_then(Value::as_str)
-                .is_some_and(|item| item.contains(expected.as_ref())),
-            Self::StartsWith(field, expected) => field
-                .value_of(values)
-                .and_then(Value::as_str)
-                .is_some_and(|item| item.starts_with(expected.as_ref())),
-            Self::EndsWith(field, expected) => field
-                .value_of(values)
-                .and_then(Value::as_str)
-                .is_some_and(|item| item.ends_with(expected.as_ref())),
-            Self::Like(field, plan) => field
-                .value_of(values)
-                .and_then(Value::as_str)
-                .is_some_and(|item| plan.matches(item)),
+            Self::And(items) => truth::all(items.iter().map(|item| item.evaluate(values))),
+            Self::Or(items) => truth::any(items.iter().map(|item| item.evaluate(values))),
+            Self::Not(item) => item.evaluate(values).map(|value| !value),
+            Self::IsNull(field) => Some(stored(field).is_none()),
+            Self::IsNotNull(field) => Some(stored(field).is_some()),
+            Self::Eq(field, expected) => order(field, expected).map(Ordering::is_eq),
+            Self::Ne(field, expected) => order(field, expected).map(Ordering::is_ne),
+            Self::Lt(field, expected) => order(field, expected).map(Ordering::is_lt),
+            Self::Lte(field, expected) => order(field, expected).map(Ordering::is_le),
+            Self::Gt(field, expected) => order(field, expected).map(Ordering::is_gt),
+            Self::Gte(field, expected) => order(field, expected).map(Ordering::is_ge),
+            Self::In(field, expected) => stored(field).map(|item| expected.contains_value(item)),
+            Self::NotIn(field, expected) => {
+                stored(field).map(|item| !expected.contains_value(item))
+            }
+            Self::Between(field, low, high) => stored(field)
+                .map(|item| low.cmp_value(item).is_le() && high.cmp_value(item).is_ge()),
+            Self::Contains(field, expected) => text(field, &|item| item.contains(&**expected)),
+            Self::StartsWith(field, expected) => text(field, &|item| item.starts_with(&**expected)),
+            Self::EndsWith(field, expected) => text(field, &|item| item.ends_with(&**expected)),
+            Self::Like(field, plan) => text(field, &|item| plan.matches(item)),
         }
     }
 
@@ -280,10 +276,8 @@ fn validate_operator(data_type: DataType, op: FilterOp) -> Result<(), Error> {
     if matches!(
         op,
         FilterOp::Lt | FilterOp::Lte | FilterOp::Gt | FilterOp::Gte | FilterOp::Between
-    ) && matches!(
-        data_type,
-        DataType::Json | DataType::Geometry | DataType::Array | DataType::Vector(_)
-    ) {
+    ) && !data_type.is_ordered()
+    {
         return Err(Error::validation(format!(
             "{} is not supported for {data_type:?}",
             logical_name(op)
@@ -433,6 +427,12 @@ impl Operation {
 /// that would silently never match, which is a modelling error worth reporting.
 fn scalar_key(value: &Value, op: FilterOp) -> Result<Key, Error> {
     let key = Key::from(value);
+    if key.is_null() {
+        return Err(Error::validation(format!(
+            "{} never matches null; use is_null or is_not_null",
+            logical_name(op)
+        )));
+    }
     if matches!(key, Key::Bytes(_)) {
         return Err(Error::validation(format!(
             "{} filter compares a property against {} value",

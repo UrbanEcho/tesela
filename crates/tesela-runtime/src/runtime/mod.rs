@@ -1,6 +1,6 @@
 //! Compiled, authority-aware ontology execution.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::time::Instant;
@@ -8,9 +8,9 @@ use std::time::Instant;
 use arc_swap::ArcSwap;
 use serde::{Deserialize, Serialize};
 use tesela_backend::{
-    ActionExecutor, ActionRequest, AggregateQuery, Backend, Bindings, ExecutionEvent,
-    ExecutionObserver, LinkResolver, Mutation, PolicyDecision, PolicyEngine, PolicyRequest, Query,
-    Sort, TraversalQuery, check_backend, compare_records,
+    ActionExecutor, ActionRequest, AggregateQuery, AggregationFunction, Backend, Bindings,
+    ExecutionEvent, ExecutionObserver, LinkResolver, Mutation, PolicyDecision, PolicyEngine,
+    PolicyRequest, Query, Sort, TraversalQuery, check_backend, compare_records,
 };
 use tesela_core::{
     ApiName, Error, ErrorCode, ExecutionContext, Key, Operation, ResourceKind, SideEffectStatus,
@@ -22,7 +22,9 @@ use tesela_ir::{
 };
 
 use crate::capability::{Capability, CapabilityCatalog, CapabilityInvocation, ToolExposure};
-use crate::compile::{CompiledObjectType, CompiledOntology, CompiledQuery, compile_filter};
+use crate::compile::{
+    CompiledObjectType, CompiledOntology, CompiledProperty, CompiledQuery, compile_filter,
+};
 
 /// A machine-readable explanation of an operation before execution.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -286,6 +288,7 @@ mod access;
 mod actions;
 mod aggregate;
 mod auth;
+mod checks;
 mod data;
 mod guard;
 mod invoke;
@@ -296,6 +299,7 @@ mod schema;
 mod support;
 mod traverse;
 
+use checks::*;
 pub use invoke::InvocationOutput;
 pub use program::{ProgramOutput, StepReport};
 use support::*;

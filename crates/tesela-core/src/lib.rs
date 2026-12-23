@@ -14,7 +14,9 @@ pub mod ident;
 pub mod key;
 pub mod key_view;
 pub mod like;
+mod number;
 pub mod sync;
+pub mod truth;
 pub mod types;
 pub mod value;
 

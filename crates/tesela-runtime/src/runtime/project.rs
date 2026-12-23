@@ -152,9 +152,12 @@ impl Runtime {
                     external: false,
                     idempotent: true,
                 };
+                let redactions = decision
+                    .as_ref()
+                    .map_or(&[][..], |decision| &decision.redactions);
                 let input_schema = match suffix {
-                    "search" => search_schema(object, self.max_query_limit),
-                    "aggregate" => aggregate_schema(object),
+                    "search" => search_schema(object, redactions, self.max_query_limit),
+                    "aggregate" => aggregate_schema(object, redactions),
                     _ => get_schema(object),
                 };
                 let exposure = exposure(

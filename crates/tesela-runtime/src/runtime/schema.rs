@@ -158,6 +158,28 @@ pub(super) fn aggregate_schema(
         "properties": {
             "filter": {"type": "object", "description": "Filter applied before aggregating."},
             "group_by": property_names_schema(object, redactions),
+            "links": {
+                "type": "array",
+                "description": "Linked objects to filter or group by. Each record of this object counts once per group, whatever a link repeats.",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "through": {"type": "array", "minItems": 1, "items": {"type": "string"}, "description": "Links to follow, in order."},
+                        "filter": {"type": "object", "description": "Filter over the linked records."},
+                        "group_by": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {"property": {"type": "string"}, "alias": {"type": "string"}},
+                                "required": ["property", "alias"],
+                                "additionalProperties": false,
+                            },
+                        },
+                    },
+                    "required": ["through"],
+                    "additionalProperties": false,
+                },
+            },
             "aggregations": {
                 "type": "array",
                 "minItems": 1,

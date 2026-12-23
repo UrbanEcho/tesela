@@ -7,18 +7,19 @@ use serde::Serialize;
 
 use crate::error::Error;
 use crate::model::{
-    Action, AggregationResult, BatchResult, Execution, Field, Link, Object, Page, encode_key,
-    encode_value,
+    Action, BatchResult, Execution, Field, Link, Object, Page, encode_key, encode_value,
 };
-use crate::query::{AggregateExpr, Expr, Order};
+use crate::query::{Expr, Order};
 use crate::raw::{self, ApiName, Cursor, Filter, Mutation, Revision, Value};
 
 mod sealed {
     pub trait Sealed {}
 }
 mod action;
+mod aggregate;
 mod batch;
 mod traverse;
+pub use aggregate::{Aggregate, Linked, Path, through};
 pub use batch::{Batch, BatchItem, batch};
 pub use traverse::{Traverse, traverse};
 
@@ -83,17 +84,21 @@ impl<T: Object> Query<T> {
         self.raw.cursor = Some(cursor);
         self
     }
-    /// Begin grouped aggregation.
+    /// Aggregate every value, or group later by what it links to.
     #[must_use]
-    pub fn group_by<U>(self, field: Field<T, U>) -> Aggregate<T> {
+    pub fn aggregate(self) -> Aggregate<T> {
         Aggregate {
             raw: raw::AggregateQuery {
                 filter: self.raw.filter,
-                group_by: vec![field.name()],
                 ..Default::default()
             },
             marker: PhantomData,
         }
+    }
+    /// Begin grouped aggregation.
+    #[must_use]
+    pub fn group_by<U>(self, field: Field<T, U>) -> Aggregate<T> {
+        self.aggregate().group_by(field)
     }
 }
 
@@ -368,47 +373,6 @@ impl<T: Object> Plan for Delete<T> {
         )?;
         Ok(Execution {
             value: (),
-            receipt: execution.receipt,
-            revision: None,
-        })
-    }
-}
-
-/// Aggregation plan.
-#[derive(Debug, Clone)]
-pub struct Aggregate<T: Object> {
-    raw: raw::AggregateQuery,
-    marker: PhantomData<fn() -> T>,
-}
-impl<T: Object> Aggregate<T> {
-    /// Add another group key.
-    #[must_use]
-    pub fn group_by<U>(mut self, field: Field<T, U>) -> Self {
-        self.raw.group_by.push(field.name());
-        self
-    }
-    /// Add aggregate outputs.
-    #[must_use]
-    pub fn agg(mut self, expressions: impl IntoIterator<Item = AggregateExpr<T>>) -> Self {
-        self.raw
-            .aggregations
-            .extend(expressions.into_iter().map(|item| item.aggregation));
-        self
-    }
-}
-impl<T: Object> sealed::Sealed for Aggregate<T> {}
-impl<T: Object> Plan for Aggregate<T> {
-    type Output = AggregationResult;
-    fn execute(
-        self,
-        runtime: &raw::Runtime,
-        context: &crate::Context,
-    ) -> Result<Execution<Self::Output>, Error> {
-        let execution = runtime.aggregate(context, &T::api_name(), self.raw)?;
-        Ok(Execution {
-            value: AggregationResult {
-                groups: execution.output.groups,
-            },
             receipt: execution.receipt,
             revision: None,
         })

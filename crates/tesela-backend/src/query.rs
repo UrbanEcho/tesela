@@ -105,9 +105,40 @@ pub struct AggregateQuery {
     /// Aggregations.
     #[serde(default)]
     pub aggregations: Vec<Aggregation>,
+    /// Linked objects to filter or group by. Figures stay about the measured
+    /// object: following a link never counts one of its records twice within a
+    /// group.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<LinkedScope>,
     /// Require backend pushdown.
     #[serde(default)]
     pub require_pushdown: bool,
+}
+
+/// What an aggregate asks about the records a path of links reaches.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LinkedScope {
+    /// Links to follow in order, starting from the measured object.
+    pub through: Vec<ApiName>,
+    /// Keeps only the linked records it selects, and the measured records that
+    /// reach one of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<tesela_ir::Filter>,
+    /// Properties of the linked object to group by. A measured record that
+    /// reaches none is grouped under null.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub group_by: Vec<LinkedKey>,
+}
+
+/// A linked property used as a group key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LinkedKey {
+    /// Property of the linked object.
+    pub property: ApiName,
+    /// Output column.
+    pub alias: ApiName,
 }
 
 /// A single aggregation.

@@ -32,8 +32,8 @@ pub use model::{
     Action, AggregationResult, BatchResult, Execution, Field, Link, Object, Page, Schema, Trait,
 };
 pub use plan::{
-    Aggregate, Batch, BatchItem, Create, Delete, Get, Plan, Query, Traverse, Update, Upsert, batch,
-    create, delete, get, query, traverse, update, upsert,
+    Aggregate, Batch, BatchItem, Create, Delete, Get, Linked, Path, Plan, Query, Traverse, Update,
+    Upsert, batch, create, delete, get, query, through, traverse, update, upsert,
 };
 pub use query::{AggregateExpr, Expr, Order, count};
 pub use runtime::{Runtime, RuntimeBuilder};

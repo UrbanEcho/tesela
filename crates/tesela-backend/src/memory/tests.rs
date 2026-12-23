@@ -226,5 +226,7 @@ fn the_memory_backend_passes_the_cursor_walk_conformance_suite() {
     crate::conformance::verify_cursors(backend.as_ref(), &fixture)
         .expect("conformant cursor walks");
     crate::conformance::verify_semantics(backend.as_ref(), &fixture)
-        .expect("conformant filters and aggregates");
+        .expect("the memory backend honours filter and aggregate semantics");
+    crate::conformance::verify_linked_aggregates(backend.as_ref(), &fixture)
+        .expect("the memory backend counts each record once per group");
 }

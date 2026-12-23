@@ -1,4 +1,4 @@
-use tesela_ir::{LinkCondition, Tolerance};
+use tesela_ir::LinkCondition;
 
 use super::*;
 
@@ -81,17 +81,7 @@ impl CompiledLinkType {
     /// link needs no resolver.
     #[must_use]
     pub fn is_filterable(&self) -> bool {
-        !self.matching.is_empty()
-            && self.matching.iter().all(|condition| {
-                matches!(
-                    condition,
-                    LinkCondition::Equal { .. }
-                        | LinkCondition::Near {
-                            tolerance: Tolerance::Number(_),
-                            ..
-                        }
-                )
-            })
+        !self.matching.is_empty() && self.matching.iter().all(LinkCondition::is_filterable)
     }
 
     /// The link that reads in the opposite direction, when one is declared.

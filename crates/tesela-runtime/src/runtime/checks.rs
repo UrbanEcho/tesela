@@ -124,6 +124,16 @@ pub(super) fn check_subject(object: &CompiledObjectType, mutation: &Mutation) ->
     }
 }
 
+/// Validate a property used as a group key.
+pub(super) fn check_group(
+    object: &CompiledObjectType,
+    property: &ApiName,
+    redactions: &[ApiName],
+) -> Result<(), Error> {
+    declared(object, property)?;
+    ensure_readable(property, redactions)
+}
+
 /// Validate an aggregation: names, types, output columns and visibility.
 pub(super) fn check_aggregate(
     object: &CompiledObjectType,
@@ -142,8 +152,7 @@ pub(super) fn check_aggregate(
         }
     };
     for field in &query.group_by {
-        declared(object, field)?;
-        ensure_readable(field, redactions)?;
+        check_group(object, field, redactions)?;
         claim(field.as_str())?;
     }
     for aggregation in &query.aggregations {

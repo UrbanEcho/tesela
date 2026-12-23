@@ -1,9 +1,11 @@
 //! Reusable behavioral checks for backend implementations.
 
 mod cursor;
+mod linked;
 mod semantics;
 
 pub use cursor::{CursorFixture, SeedRows, verify_cursors};
+pub use linked::verify_linked_aggregates;
 pub use semantics::verify_semantics;
 
 use std::collections::BTreeMap;

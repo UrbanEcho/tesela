@@ -221,7 +221,10 @@ impl Runtime {
                     group
                 })
                 .collect();
-            InvocationOutput::Aggregate(AggregateResult { groups })
+            InvocationOutput::Aggregate(AggregateResult {
+                groups,
+                overlapping: false,
+            })
         };
         let resource = ApiName::new("results")?;
         Ok(self.finish(

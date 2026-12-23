@@ -9,5 +9,5 @@ pub use tesela_ir::*;
 pub use tesela_runtime::capability;
 pub use tesela_runtime::{
     AccessExplanation, Execution as RawExecution, ExecutionPlan, ExecutionReceipt,
-    InvocationOutput, ProgramOutput, Runtime, StepReport,
+    InvocationOutput, LinkedAggregateExplanation, ProgramOutput, Runtime, StepReport,
 };

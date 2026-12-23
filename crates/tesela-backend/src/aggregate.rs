@@ -20,7 +20,7 @@ const NONE: u32 = u32::MAX;
 /// Missing values are ignored, as every SQL engine does: they are not counted,
 /// they never win an extremum, and an aggregate that saw no value is `null`.
 #[derive(Clone)]
-enum State {
+pub(crate) enum State {
     /// Every row.
     Rows(u64),
     /// Rows where the property is present.
@@ -33,7 +33,7 @@ enum State {
 }
 
 #[derive(Default, Clone)]
-struct Total {
+pub(crate) struct Total {
     count: u64,
     integers: i128,
     floats: Option<f64>,
@@ -89,7 +89,7 @@ fn finite(value: f64) -> Result<Value, Error> {
 }
 
 impl State {
-    fn new(aggregation: &Aggregation) -> Self {
+    pub(crate) fn new(aggregation: &Aggregation) -> Self {
         match aggregation.function {
             AggregationFunction::Count if aggregation.property.is_none() => Self::Rows(0),
             AggregationFunction::Count => Self::Present(0),
@@ -100,7 +100,7 @@ impl State {
         }
     }
 
-    fn add(&mut self, value: Option<&Value>) -> Result<(), Error> {
+    pub(crate) fn add(&mut self, value: Option<&Value>) -> Result<(), Error> {
         if let Self::Rows(count) = self {
             *count += 1;
             return Ok(());
@@ -130,6 +130,23 @@ impl State {
             Self::Extremum(_, best) => Ok(best.unwrap_or_default()),
         }
     }
+}
+
+/// One output row: the group key by column name, then each figure by alias.
+pub(crate) fn group_row(
+    columns: &[ApiName],
+    key: Vec<Key>,
+    aggregations: &[Aggregation],
+    states: Vec<State>,
+) -> Result<BTreeMap<String, Value>, Error> {
+    let mut row = BTreeMap::new();
+    for (column, part) in columns.iter().zip(key) {
+        row.insert(column.to_string(), part.to_value());
+    }
+    for (aggregation, state) in aggregations.iter().zip(states) {
+        row.insert(aggregation.alias.clone(), state.finish()?);
+    }
+    Ok(row)
 }
 
 struct Group {
@@ -223,18 +240,12 @@ impl<'q, S: Clone> Aggregator<'q, S> {
         let groups = self
             .groups
             .into_iter()
-            .map(|group| {
-                let mut row = BTreeMap::new();
-                for (field, key) in self.fields.iter().zip(group.key) {
-                    row.insert(field.to_string(), key.to_value());
-                }
-                for (aggregation, state) in self.aggregations.iter().zip(group.states) {
-                    row.insert(aggregation.alias.clone(), state.finish()?);
-                }
-                Ok(row)
-            })
+            .map(|group| group_row(&self.fields, group.key, self.aggregations, group.states))
             .collect::<Result<_, Error>>()?;
-        Ok(AggregateResult { groups })
+        Ok(AggregateResult {
+            groups,
+            overlapping: false,
+        })
     }
 }
 

@@ -17,6 +17,6 @@ mod runtime_tests;
 
 pub use policy::AllowAllPolicy;
 pub use runtime::{
-    AccessExplanation, Execution, ExecutionPlan, ExecutionReceipt, InvocationOutput, ProgramOutput,
-    Runtime, RuntimeBuilder, StepReport,
+    AccessExplanation, Execution, ExecutionPlan, ExecutionReceipt, InvocationOutput,
+    LinkedAggregateExplanation, ProgramOutput, Runtime, RuntimeBuilder, StepReport,
 };

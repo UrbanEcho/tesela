@@ -66,6 +66,8 @@ let customers = query::<Customer>()
 let page: Page<Customer> = runtime.run(customers, &context)?;
 ```
 
+An aggregate across links is not a join followed by a sum. The measured record is reduced to the distinct groups its links reach and is added once to each, which is right for any cardinality; `target_is_unique` only tells an engine when a plain join gives the same answer. A native engine must answer the plan exactly or say it does not support it: there is no approximate answer. The executor in `tesela-backend` holds the linked side and streams the measured side.
+
 Identity is a fact about the data, not a requirement: `primary_key` lists zero, one or several properties. A matching rule on a link is a statement the host has established, about properties and never about storage; Tesela does not guess relations. A bound resolver always wins over the rule.
 
 Links and action commands remain values as well: a link names source and target types while its matching rule or a resolver bound by the runtime answers it, and an action declares its effects and output while its handler is bound separately. Neither definition captures infrastructure or performs work.

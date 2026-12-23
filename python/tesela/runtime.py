@@ -240,7 +240,7 @@ class Runtime:
         elif isinstance(plan, Traverse):
             value = Page(tuple(_materialize(plan.link.target, item) for item in output["records"]), output.get("next_cursor"),
                          output.get("truncated", False))
-        elif isinstance(plan, Aggregate): value = AggregationResult(tuple(output["groups"]))
+        elif isinstance(plan, Aggregate): value = AggregationResult(tuple(output["groups"]), output.get("overlapping", False))
         elif hasattr(type(plan), "__tesela_action__"):
             value = self._materialize_action(type(plan), output.get("output"))
         else: raise TypeError(f"unsupported plan {type(plan).__name__}")

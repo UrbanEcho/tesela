@@ -1,8 +1,8 @@
 //! Host backend, action, link, binding, policy, and observation contracts.
 
 use crate::{
-    ActionRequest, AggregateQuery, BackendCapabilities, Mutation, PolicyDecision, PolicyRequest,
-    Query,
+    ActionRequest, AggregateQuery, BackendCapabilities, LinkedAggregate, Mutation, PolicyDecision,
+    PolicyRequest, Query,
 };
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -101,6 +101,24 @@ pub trait Backend: Send + Sync {
     ) -> Result<AggregateResult, Error> {
         let _ = (context, object, query);
         Err(Error::unsupported("aggregate"))
+    }
+    /// Whether this backend answers `plan` itself, exactly as written.
+    ///
+    /// Every object type of the plan is bound to this backend. Answer `false`
+    /// for anything the engine cannot express or would only approximate: the
+    /// runtime then executes the plan itself or refuses it.
+    fn supports_linked_aggregate(&self, plan: &LinkedAggregate) -> bool {
+        let _ = plan;
+        false
+    }
+    /// Native aggregate across links, for plans this backend supports.
+    fn linked_aggregate(
+        &self,
+        context: &ExecutionContext,
+        plan: &LinkedAggregate,
+    ) -> Result<AggregateResult, Error> {
+        let _ = (context, plan);
+        Err(Error::unsupported("aggregate across links"))
     }
     /// Release resources.
     fn close(&self) -> Result<(), Error> {

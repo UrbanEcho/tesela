@@ -17,6 +17,10 @@ struct Count {
 }
 
 #[derive(Link)]
+#[tesela(from = Trip, to = Count, matching(origin = zone))]
+struct ZoneCounts;
+
+#[derive(Link)]
 #[tesela(from = Count, to = Trip, matching(zone = origin, hour = departure))]
 struct Trips;
 
@@ -35,6 +39,7 @@ fn runtime() -> Result<Runtime, Error> {
         .object::<Trip>(trips)
         .object::<Count>(MemoryBackend::new())
         .matched_link::<Trips>()
+        .matched_link::<ZoneCounts>()
         .policy(tesela::policy::allow_all)
         .build()
 }
@@ -56,6 +61,19 @@ fn the_type_of_a_key_follows_its_fields() -> Result<(), Error> {
     );
     let linked = runtime.run(traverse::<Trips>(key), &context)?;
     assert_eq!(linked.items, [trip("a", 7), trip("a", 7)]);
+
+    let by_hour = query::<Trip>()
+        .aggregate()
+        .linked(tesela::through::<ZoneCounts>().group_by(Count::hour(), "hour"))
+        .agg([count("trips")]);
+    let result = runtime.run(by_hour, &context)?;
+    let trips: Vec<_> = result
+        .groups
+        .iter()
+        .map(|group| group["trips"].clone())
+        .collect();
+    assert_eq!(trips, [1.into(), 2.into()], "one trip reaches no count");
+    assert!(!result.overlapping);
 
     let page = runtime.run(query::<Trip>().limit(2), &context)?;
     assert!(page.truncated && page.next_cursor.is_none());

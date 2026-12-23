@@ -7,6 +7,7 @@
 
 mod aggregate;
 pub mod conformance;
+mod linked;
 #[cfg(any(feature = "dev", test))]
 mod memory;
 mod native;
@@ -15,6 +16,7 @@ mod residual;
 mod traits;
 
 pub use aggregate::AggregateAccumulator;
+pub use linked::{LinkedAccumulator, LinkedAggregate, PlannedLink};
 #[cfg(any(feature = "dev", test))]
 pub use memory::MemoryBackend;
 pub use native::native_page;

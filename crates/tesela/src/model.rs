@@ -141,6 +141,8 @@ pub struct BatchResult {
 pub struct AggregationResult {
     /// Group keys and aggregate aliases.
     pub groups: Vec<BTreeMap<String, Value>>,
+    /// Some value belongs to several groups, so they do not add up to the whole.
+    pub overlapping: bool,
 }
 
 /// Type-safe field descriptor generated for an object.

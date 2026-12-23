@@ -22,6 +22,7 @@ class Count:
 
 TripsOfCount = ts.link("trips_of_count", Count, Trip,
                        matching=(ts.equal("zone", "origin"), ts.equal("hour", "departure")))
+CountsOfZone = ts.link("counts_of_zone", Trip, Count, matching=(ts.equal("origin", "zone"),))
 
 TRIPS = [Trip("a", 7), Trip("a", 7), Trip("b", 7)]
 CONTEXT = ts.context("ana", request_id="identity")
@@ -55,6 +56,18 @@ def test_a_composite_key_is_passed_as_a_tuple() -> None:
 def test_a_matching_rule_needs_no_resolver() -> None:
     page = runtime().run(ts.traverse(TripsOfCount, ("a", 7)), CONTEXT)
     assert page.items == (Trip("a", 7), Trip("a", 7))
+
+
+def test_an_aggregate_follows_a_link_without_counting_twice() -> None:
+    engine = ts.Runtime({Trip: ts.backend(scan=lambda _: iter(TRIPS)), Count: ts.MemoryBackend()},
+                        policy=ts.policy.allow_all, links={CountsOfZone: None})
+    for zone, hour, cars in (("a", 7, 1), ("a", 8, 1), ("a", 9, 2)):
+        engine.run(ts.create(Count(zone, hour, cars)), CONTEXT)
+    plan = ts.query(Trip).group_by().agg(trips=ts.count()).through(CountsOfZone, group_by={"cars": "cars"})
+    result = engine.run(plan, CONTEXT)
+    assert [dict(group) for group in result.groups] == [
+        {"cars": None, "trips": 1}, {"cars": 1, "trips": 2}, {"cars": 2, "trips": 2}]
+    assert result.overlapping
 
 
 def test_conditions_state_their_tolerance_and_relation() -> None:

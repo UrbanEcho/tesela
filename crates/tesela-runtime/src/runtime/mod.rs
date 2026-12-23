@@ -50,6 +50,18 @@ pub struct ExecutionPlan {
     pub aggregate_pushdown: bool,
 }
 
+/// How an aggregate across links would be answered.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkedAggregateExplanation {
+    /// The validated plan, with the caller's policy already in its filters.
+    pub plan: tesela_backend::LinkedAggregate,
+    /// The backend that answers it whole. `None` means the runtime reads the
+    /// linked records into memory and folds the measured ones over them.
+    pub backend: Option<String>,
+    /// Why neither can answer it, when that is the case.
+    pub refusal: Option<String>,
+}
+
 /// Policy outcome produced by the same authorization path used for execution.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccessExplanation {
@@ -119,6 +131,7 @@ pub struct RuntimeBuilder {
     observers: Vec<Arc<dyn ExecutionObserver>>,
     max_query_limit: usize,
     max_retained_requests: usize,
+    max_held_rows: usize,
 }
 
 impl RuntimeBuilder {
@@ -132,6 +145,7 @@ impl RuntimeBuilder {
             observers: Vec::new(),
             max_query_limit: 1_000,
             max_retained_requests: 256,
+            max_held_rows: 100_000,
         }
     }
     /// Set the largest page size a query or read may ask for, and the page size
@@ -150,6 +164,15 @@ impl RuntimeBuilder {
         self.max_retained_requests = requests;
         self
     }
+    /// Set how many records one operation may keep in memory when no backend can
+    /// do the work itself (default 100,000): the linked records of an aggregate
+    /// across links, and records without a key, which cannot be paged. Reaching
+    /// it is an error, never a partial answer.
+    #[must_use]
+    pub fn max_held_rows(mut self, rows: usize) -> Self {
+        self.max_held_rows = rows;
+        self
+    }
     /// Add an infallible observer.
     #[must_use]
     pub fn observer(mut self, observer: Arc<dyn ExecutionObserver>) -> Self {
@@ -161,6 +184,9 @@ impl RuntimeBuilder {
         if self.max_query_limit == 0 {
             return Err(Error::validation("max_query_limit must be positive"));
         }
+        if self.max_held_rows == 0 {
+            return Err(Error::validation("max_held_rows must be positive"));
+        }
         if self.max_retained_requests == 0 {
             return Err(Error::validation("max_retained_requests must be positive"));
         }
@@ -171,6 +197,7 @@ impl RuntimeBuilder {
             policy: self.policy,
             observers: self.observers.into(),
             max_query_limit: self.max_query_limit,
+            max_held_rows: self.max_held_rows,
             handles: results::HandleStore::new(self.max_retained_requests),
         }))
     }
@@ -244,6 +271,7 @@ pub struct Runtime {
     policy: Arc<dyn PolicyEngine>,
     observers: Arc<[Arc<dyn ExecutionObserver>]>,
     max_query_limit: usize,
+    max_held_rows: usize,
     handles: results::HandleStore,
 }
 
@@ -293,6 +321,7 @@ mod checks;
 mod data;
 mod guard;
 mod invoke;
+mod linked;
 mod program;
 mod project;
 mod results;

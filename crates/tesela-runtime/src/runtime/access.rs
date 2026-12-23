@@ -56,6 +56,36 @@ impl Runtime {
         })
     }
 
+    /// The plan an aggregate across links would execute, and who executes it.
+    pub fn explain_linked_aggregate(
+        &self,
+        context: &ExecutionContext,
+        object: &ApiName,
+        mut query: AggregateQuery,
+    ) -> Result<LinkedAggregateExplanation, Error> {
+        let snapshot = self.snapshot.load_full();
+        let object_type = object_type(&snapshot, object)?;
+        let kind = ResourceKind::ObjectType;
+        let decision = self.authorize(context, Operation::Aggregate, kind, object, None)?;
+        check_aggregate(object_type, &query, &decision.redactions)?;
+        query.filter = Filter::all(query.filter.into_iter().chain(decision.row_filter));
+        let plan = self
+            .plan_links(context, &snapshot, object_type, query)?
+            .plan;
+        let native = self.native_backend(context, &snapshot, &plan)?;
+        let refusal = match native {
+            Some(_) => None,
+            None => tesela_backend::LinkedAccumulator::new(&plan)
+                .err()
+                .map(|error| error.message().to_owned()),
+        };
+        Ok(LinkedAggregateExplanation {
+            backend: native.map(|backend| backend.backend_type().to_owned()),
+            refusal,
+            plan,
+        })
+    }
+
     /// Explain access without executing the operation.
     pub fn explain_access(
         &self,

@@ -1,7 +1,7 @@
 //! Link type definitions.
 
 use serde::{Deserialize, Serialize};
-use tesela_core::{ApiName, Bits, LinkCardinality};
+use tesela_core::{ApiName, Bits, Error, LinkCardinality, Value};
 
 /// A named, directional relationship between two object types.
 ///
@@ -95,6 +95,39 @@ impl Tolerance {
             Self::Number(amount) | Self::Seconds(amount) => amount.get(),
         }
     }
+
+    /// The inclusive range of numbers this close to `value`.
+    ///
+    /// Integers stay exact when the tolerance is whole. Spans of time are left
+    /// to backends: values carry dates as text.
+    pub fn around(self, value: &Value) -> Result<(Value, Value), Error> {
+        const EXACT: f64 = 9_007_199_254_740_992.0;
+        let Self::Number(tolerance) = self else {
+            return Err(Error::unsupported(
+                "a tolerance in seconds over JSON values",
+            ));
+        };
+        let tolerance = tolerance.get();
+        if let Some(center) = value.as_i64()
+            && tolerance.fract() == 0.0
+            && tolerance <= EXACT
+        {
+            let reach = tolerance as i64;
+            return Ok((
+                Value::integer(center.saturating_sub(reach)),
+                Value::integer(center.saturating_add(reach)),
+            ));
+        }
+        let center = value.as_f64().ok_or_else(|| {
+            Error::validation(format!(
+                "{value} is not a number to measure a tolerance from"
+            ))
+        })?;
+        Ok((
+            Value::float(center - tolerance),
+            Value::float(center + tolerance),
+        ))
+    }
 }
 
 /// How the source geometry of a link relates to the target geometry.
@@ -112,6 +145,20 @@ pub enum SpatialRelation {
 }
 
 impl LinkCondition {
+    /// Whether comparing values answers this condition, without date
+    /// arithmetic or geometry.
+    #[must_use]
+    pub const fn is_filterable(&self) -> bool {
+        matches!(
+            self,
+            Self::Equal { .. }
+                | Self::Near {
+                    tolerance: Tolerance::Number(_),
+                    ..
+                }
+        )
+    }
+
     /// The source property this condition reads.
     #[must_use]
     pub const fn from(&self) -> &ApiName {

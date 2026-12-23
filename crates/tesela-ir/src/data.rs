@@ -213,6 +213,11 @@ pub struct AggregateResult {
     /// One entry per group, mapping group keys and aggregate aliases to values.
     #[serde(default)]
     pub groups: Vec<BTreeMap<String, Value>>,
+    /// Some record belongs to several groups, because a link reaches several
+    /// values. Each figure is right for its group, but the groups do not add up
+    /// to the whole.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub overlapping: bool,
 }
 
 #[cfg(test)]

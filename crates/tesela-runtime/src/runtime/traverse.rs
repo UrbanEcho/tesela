@@ -94,40 +94,13 @@ fn linked_filter(link: &CompiledLinkType, source: &Record) -> Result<Option<Filt
         };
         conditions.push(match condition {
             LinkCondition::Near { to, tolerance, .. } => {
-                let (low, high) = around(value, tolerance.amount()).ok_or_else(|| {
-                    Error::validation(format!(
-                        "link '{link}' measures a distance from '{}', whose value is not a number",
-                        condition.from()
-                    ))
-                })?;
+                let (low, high) = tolerance.around(value)?;
                 Filter::between(to.clone(), low, high)
             }
             _ => Filter::eq(condition.to().clone(), value.clone()),
         });
     }
     Ok(Filter::all(conditions))
-}
-
-/// The inclusive range of numbers at most `tolerance` away from `value`.
-///
-/// Integers stay exact when the tolerance is whole.
-fn around(value: &Value, tolerance: f64) -> Option<(Value, Value)> {
-    const EXACT: f64 = 9_007_199_254_740_992.0;
-    if let Some(center) = value.as_i64()
-        && tolerance.fract() == 0.0
-        && tolerance <= EXACT
-    {
-        let reach = tolerance as i64;
-        return Some((
-            Value::integer(center.saturating_sub(reach)),
-            Value::integer(center.saturating_add(reach)),
-        ));
-    }
-    let center = value.as_f64()?;
-    Some((
-        Value::float(center - tolerance),
-        Value::float(center + tolerance),
-    ))
 }
 
 impl Runtime {

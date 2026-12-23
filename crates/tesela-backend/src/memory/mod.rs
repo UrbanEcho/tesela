@@ -6,10 +6,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
 use tesela_core::{ApiName, Error, ExecutionContext, Key, Value, lock_read, lock_write};
-use tesela_ir::{AggregateResult, MutationResult, Page, Record, Revision};
+use tesela_ir::{AggregateResult, Filter, MutationResult, Page, Record, Revision};
 
-use crate::residual::{ScanOrder, aggregate_rows, execute_rows};
-use crate::{AggregateQuery, Backend, BackendCapabilities, LinkResolver, Mutation, Query};
+use crate::residual::{Predicate, ScanOrder, aggregate_rows, execute_rows};
+use crate::{
+    AggregateQuery, Backend, BackendCapabilities, LinkResolver, LinkedAccumulator, LinkedAggregate,
+    Mutation, Query,
+};
 
 mod batch;
 mod table;
@@ -295,6 +298,51 @@ impl Backend for MemoryBackend {
         let table = guard.as_deref().unwrap_or(&empty);
         let access = Columns(table);
         aggregate_rows(&access, table.rows.values().map(Ok), query)
+    }
+
+    fn supports_linked_aggregate(&self, plan: &LinkedAggregate) -> bool {
+        LinkedAccumulator::new(plan).is_ok()
+    }
+
+    fn linked_aggregate(
+        &self,
+        _context: &ExecutionContext,
+        plan: &LinkedAggregate,
+    ) -> Result<AggregateResult, Error> {
+        let mut accumulator = LinkedAccumulator::new(plan)?;
+        for (index, link) in plan.links.iter().enumerate() {
+            accumulator.add_linked(index, self.matching(&link.object, link.filter.as_ref())?);
+        }
+        accumulator.add(&self.matching(&plan.object, plan.filter.as_ref())?)?;
+        accumulator.finish()
+    }
+}
+
+impl MemoryBackend {
+    /// Every record of an object type that `filter` selects.
+    fn matching(
+        &self,
+        object_type: &ApiName,
+        filter: Option<&Filter>,
+    ) -> Result<Vec<Record>, Error> {
+        let Some(table) = self.table(object_type)? else {
+            return Ok(Vec::new());
+        };
+        let table = lock_read(&table)?;
+        let access = Columns(&table);
+        let filter = filter
+            .map(|filter| Predicate::compile(&access, filter))
+            .transpose()?;
+        Ok(table
+            .rows
+            .values()
+            .filter(|row| {
+                filter
+                    .as_ref()
+                    .is_none_or(|filter| filter.matches(&access, row))
+            })
+            .map(|row| table.record(row))
+            .collect())
     }
 }
 

@@ -40,7 +40,11 @@ class Execution(Generic[T]):
 
 @dataclass(frozen=True, slots=True)
 class AggregationResult:
+    """Aggregate rows. `overlapping` tells that a record belongs to several groups,
+    so the groups do not add up to the whole."""
+
     groups: tuple[Mapping[str, Any], ...]
+    overlapping: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -214,9 +218,26 @@ class Aggregate(Generic[T]):
     predicates: tuple[Expr[bool], ...]
     groups: tuple[str, ...]
     aggregations: tuple[tuple[str, AggregateExpr], ...] = ()
+    scopes: tuple[Mapping[str, Any], ...] = ()
 
     def agg(self, **expressions: AggregateExpr) -> Aggregate[T]:
         return replace(self, aggregations=self.aggregations + tuple(expressions.items()))
+
+    def through(self, *links: LinkDefinition[Any, Any], where: Expr[bool] | None = None,
+                group_by: Mapping[str, str] | None = None) -> Aggregate[T]:
+        """Filter or group by the records reached by following `links` in order.
+
+        `group_by` maps output columns to properties of the last object. Each
+        record of the measured object counts once per group.
+        """
+        if not links:
+            raise ValueError("through requires at least one link")
+        scope: dict[str, Any] = {"through": [link.name for link in links]}
+        if where is not None:
+            scope["filter"] = where._wire()
+        if group_by:
+            scope["group_by"] = [{"property": name, "alias": alias} for alias, name in group_by.items()]
+        return replace(self, scopes=self.scopes + (MappingProxyType(scope),))
 
     def _wire(self) -> dict[str, Any]:
         result: dict[str, Any] = {"group_by": list(self.groups),
@@ -224,4 +245,6 @@ class Aggregate(Generic[T]):
         if self.predicates:
             filters = [item._wire() for item in self.predicates]
             result["filter"] = filters[0] if len(filters) == 1 else {"op": "and", "args": filters}
+        if self.scopes:
+            result["links"] = [dict(scope) for scope in self.scopes]
         return result

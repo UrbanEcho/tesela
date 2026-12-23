@@ -33,6 +33,9 @@
 
 ### Added
 
+- Aggregates can filter and group by linked objects (`AggregateQuery::links`, Rust `.aggregate().linked(through::<L>()...)`, Python `.through(link, ...)`), over any number of links. Each record of the measured object counts once per group, so a link that repeats never inflates a figure, and `overlapping` says when a record belongs to several groups. Every link and object on the path is authorized as a traversal, with its row filters and redactions.
+- `LinkedAggregate` is that question as an engine-neutral plan with the policy already in its filters. A backend that holds every object and says it supports the plan (`supports_linked_aggregate`) executes it whole; otherwise the runtime does, holding at most `RuntimeBuilder::max_held_rows` records, and refuses instead of returning part of the answer. `Runtime::explain_linked_aggregate` returns the plan and who would execute it.
+- Added `conformance::verify_linked_aggregates`, a written table over data that repeats on both sides of the rule.
 - Links can state a matching rule: equality on any number of property pairs, numbers or dates within a tolerance, and spatial relations. Equality and numeric tolerance are answered with a filter over the target, so those links need no resolver; the others still need one and are refused without it. The compiler checks that each condition fits the declared types and derives whether following a link can repeat records.
 - Traversal stops reading at the first row past the requested page instead of reading every linked row.
 - Repositories and Python scans aggregate in one pass over the rows (`aggregate_rows`, `aggregate_residual`) instead of paging through the whole scan.

@@ -25,6 +25,7 @@ pub(crate) enum Number {
 }
 
 impl Number {
+    #[inline]
     pub(crate) fn from_json(number: &serde_json::Number) -> Self {
         if let Some(value) = number.as_i64() {
             Self::Signed(value)
@@ -33,6 +34,21 @@ impl Number {
         } else {
             Self::Float(number.as_f64().unwrap_or(f64::NAN))
         }
+    }
+
+    /// Compare two JSON numbers, reading equal representations directly.
+    #[inline]
+    pub(crate) fn compare_json(left: &serde_json::Number, right: &serde_json::Number) -> Ordering {
+        if left.is_f64()
+            && right.is_f64()
+            && let (Some(left), Some(right)) = (left.as_f64(), right.as_f64())
+        {
+            return compare_floats(left, right);
+        }
+        if let (Some(left), Some(right)) = (left.as_i64(), right.as_i64()) {
+            return left.cmp(&right);
+        }
+        Self::from_json(left).compare(Self::from_json(right))
     }
 
     /// The exact integer this number equals, when it is one.
@@ -47,12 +63,19 @@ impl Number {
     }
 
     /// Compare by magnitude. NaN equals itself and follows every other number.
+    #[inline]
     pub(crate) fn compare(self, other: Self) -> Ordering {
         match (self, other) {
             (Self::Signed(left), Self::Signed(right)) => left.cmp(&right),
-            (Self::Float(left), Self::Float(right)) => left
-                .partial_cmp(&right)
-                .unwrap_or_else(|| left.is_nan().cmp(&right.is_nan())),
+            (Self::Float(left), Self::Float(right)) => compare_floats(left, right),
+            _ => self.compare_mixed(other),
+        }
+    }
+
+    /// Compare two different representations.
+    #[cold]
+    fn compare_mixed(self, other: Self) -> Ordering {
+        match (self, other) {
             (Self::Float(left), right) => compare_integer(right, left).reverse(),
             (left, Self::Float(right)) => compare_integer(left, right),
             (left, right) => left.integer().cmp(&right.integer()),
@@ -68,6 +91,16 @@ impl Number {
             (None, Self::Signed(_) | Self::Unsigned(_)) => 0,
         }
     }
+}
+
+/// Compare floats, with NaN equal to itself and after every other number.
+///
+/// Written as arithmetic on the comparison results: a sort compares values in an
+/// unpredictable order, where a branch per outcome costs more than the work.
+#[inline]
+fn compare_floats(left: f64, right: f64) -> Ordering {
+    let after = |one: f64, other: f64| (one > other) | (one.is_nan() & !other.is_nan());
+    i8::from(after(left, right)).cmp(&i8::from(after(right, left)))
 }
 
 /// Compare an integer with a float without rounding the integer.

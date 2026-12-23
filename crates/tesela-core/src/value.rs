@@ -174,9 +174,7 @@ fn cmp_json(left: &serde_json::Value, right: &serde_json::Value) -> Ordering {
     match (left, right) {
         (Json::Null, Json::Null) => Ordering::Equal,
         (Json::Bool(left), Json::Bool(right)) => left.cmp(right),
-        (Json::Number(left), Json::Number(right)) => {
-            Number::from_json(left).compare(Number::from_json(right))
-        }
+        (Json::Number(left), Json::Number(right)) => Number::compare_json(left, right),
         (Json::String(left), Json::String(right)) => left.cmp(right),
         (Json::Array(left), Json::Array(right)) => left
             .len()

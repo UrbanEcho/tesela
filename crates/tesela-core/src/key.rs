@@ -128,8 +128,13 @@ impl fmt::Display for Bits {
 }
 
 impl PartialEq for Key {
+    #[inline]
     fn eq(&self, other: &Self) -> bool {
-        self.cmp(other).is_eq()
+        match (self, other) {
+            (Self::I64(left), Self::I64(right)) => left == right,
+            (Self::Str(left), Self::Str(right)) => left == right,
+            _ => self.cmp(other).is_eq(),
+        }
     }
 }
 
@@ -142,16 +147,12 @@ impl PartialOrd for Key {
 }
 
 impl Ord for Key {
+    #[inline]
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        if let (Some(left), Some(right)) = (self.number(), other.number()) {
-            return left.compare(right);
-        }
         match (self, other) {
-            (Self::Bool(left), Self::Bool(right)) => left.cmp(right),
+            (Self::I64(left), Self::I64(right)) => left.cmp(right),
             (Self::Str(left), Self::Str(right)) => left.cmp(right),
-            (Self::Bytes(left), Self::Bytes(right)) => left.cmp(right),
-            (Self::Tuple(left), Self::Tuple(right)) => left.cmp(right),
-            _ => self.rank().cmp(&other.rank()),
+            _ => self.cmp_mixed(other),
         }
     }
 }
@@ -173,6 +174,20 @@ impl std::hash::Hash for Key {
 }
 
 impl Key {
+    /// The order of every pair that is not two integers or two strings, kept
+    /// out of line so the common comparisons stay small.
+    fn cmp_mixed(&self, other: &Self) -> std::cmp::Ordering {
+        if let (Some(left), Some(right)) = (self.number(), other.number()) {
+            return left.compare(right);
+        }
+        match (self, other) {
+            (Self::Bool(left), Self::Bool(right)) => left.cmp(right),
+            (Self::Bytes(left), Self::Bytes(right)) => left.cmp(right),
+            (Self::Tuple(left), Self::Tuple(right)) => left.cmp(right),
+            _ => self.rank().cmp(&other.rank()),
+        }
+    }
+
     /// Position of the variant in the key order; every number shares one.
     pub(crate) const fn rank(&self) -> u8 {
         match self {

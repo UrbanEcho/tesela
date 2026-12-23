@@ -1,5 +1,8 @@
 # pyright: strict
-from typing import Mapping, assert_type
+from typing import Mapping
+
+from typing_extensions import assert_type
+
 import tesela as ts
 
 

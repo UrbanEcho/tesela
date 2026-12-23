@@ -61,6 +61,13 @@ impl Runtime {
                         ..Query::default()
                     },
                 )?;
+                if page.truncated {
+                    return Err(Error::unsupported(format!(
+                        "cannot aggregate '{object}': it declares no primary key to page by, and \
+                         {} does not aggregate it natively",
+                        backend.backend_type()
+                    )));
+                }
                 walk.advance(page.records.is_empty(), page.next_cursor.as_ref())?;
                 let records = if guarded {
                     self.admit(context, object, page.records)?

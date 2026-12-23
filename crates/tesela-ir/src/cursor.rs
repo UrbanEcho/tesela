@@ -245,11 +245,10 @@ impl KeysetPosition {
     /// backends that filter natively.
     ///
     /// It is an OR over `i` of (AND of equality on slots before `i`) AND
-    /// "after slot `i`", plus the branch where every slot is equal and the
-    /// primary key is greater. `primary_key` names the property that holds the
-    /// primary key. Equality on a missing slot is `IsNull`.
-    #[must_use]
-    pub fn to_filter(&self, sort: &[Sort], primary_key: &ApiName) -> Filter {
+    /// "after slot `i`", plus the branches where every slot is equal and the
+    /// primary key is greater, part by part. `primary_key` names the properties
+    /// that hold the primary key. Equality on a missing slot is `IsNull`.
+    pub fn to_filter(&self, sort: &[Sort], primary_key: &[ApiName]) -> Result<Filter, Error> {
         let equal = |item: &Sort, position: &Option<Value>| match position {
             Some(value) => Filter::eq(item.property.clone(), value.clone()),
             None => Filter::is_null(item.property.clone()),
@@ -279,17 +278,28 @@ impl KeysetPosition {
             conjunction.push(after);
             branches.push(Filter::and(conjunction));
         }
+        let parts = self.primary_key.parts();
+        if parts.is_empty() || parts.len() != primary_key.len() {
+            return Err(Error::validation(
+                "cursor does not match the primary key of its object type; restart without a cursor",
+            ));
+        }
         let mut tail: Vec<Filter> = sort
             .iter()
             .zip(&self.values)
             .map(|(item, position)| equal(item, position))
             .collect();
-        // A `Key` is the projection of a JSON value, so it always serializes.
-        let key =
-            serde_json::to_value(&self.primary_key).map_or_else(|_| Value::null(), Value::new);
-        tail.push(Filter::scalar(FilterOp::Gt, primary_key.clone(), key));
-        branches.push(Filter::and(tail));
-        Filter::or(branches)
+        for (property, part) in primary_key.iter().zip(parts) {
+            let mut branch = tail.clone();
+            branch.push(Filter::scalar(
+                FilterOp::Gt,
+                property.clone(),
+                part.to_value(),
+            ));
+            branches.push(Filter::and(branch));
+            tail.push(Filter::eq(property.clone(), part.to_value()));
+        }
+        Ok(Filter::or(branches))
     }
 }
 

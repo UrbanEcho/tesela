@@ -9,7 +9,7 @@ mod filter;
 mod rank;
 
 use tesela_core::Error;
-use tesela_ir::{Cursor, Page, Record};
+use tesela_ir::{AggregateResult, Cursor, Page, Record};
 
 pub(crate) use access::Borrowed;
 use access::Owned;
@@ -17,16 +17,19 @@ pub use access::RowAccess;
 pub(crate) use filter::Predicate;
 use rank::{Ranking, top_k};
 
-use crate::Query;
+use crate::aggregate::Aggregator;
+use crate::{AggregateQuery, Query};
 
 /// One page of rows selected by [`execute_rows`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RowPage<R> {
     /// Rows of the requested page, in result order.
     pub rows: Vec<R>,
-    /// Cursor after the last returned row, present exactly when more rows
-    /// match.
+    /// Cursor after the last returned row, present when more rows match and
+    /// the row has a key to resume from.
     pub next_cursor: Option<Cursor>,
+    /// More rows match, but the last row has no key to resume from.
+    pub truncated: bool,
 }
 
 /// Page size used when a query names no limit.
@@ -109,25 +112,67 @@ pub fn execute_rows<A: RowAccess>(
     };
     let has_more = selected.len() > limit;
     selected.truncate(limit);
-    let next_cursor = selected.last().filter(|_| has_more).map(|last| {
-        Cursor::encode_row(
-            scope,
-            query.filter.as_ref(),
-            &query.sort,
-            ranking.values(last),
-            access.key(last),
-        )
-    });
+    let identified = |row: &&A::Row| !access.key(row).is_null();
+    let next_cursor = selected
+        .last()
+        .filter(|_| has_more)
+        .filter(identified)
+        .map(|last| {
+            Cursor::encode_row(
+                scope,
+                query.filter.as_ref(),
+                &query.sort,
+                ranking.values(last),
+                access.key(last),
+            )
+        });
     Ok(RowPage {
+        truncated: has_more && next_cursor.is_none(),
         rows: selected,
         next_cursor,
     })
+}
+
+/// Filter and aggregate a stream of rows in one pass.
+///
+/// Fields are resolved to slots once and only group state is kept, so memory
+/// follows the number of groups and never the number of rows.
+pub fn aggregate_rows<A: RowAccess>(
+    access: &A,
+    rows: impl IntoIterator<Item = Result<A::Row, Error>>,
+    query: &AggregateQuery,
+) -> Result<AggregateResult, Error> {
+    let filter = query
+        .filter
+        .as_ref()
+        .map(|filter| Predicate::compile(access, filter))
+        .transpose()?;
+    let mut aggregator = Aggregator::new(access, query.group_by.clone(), &query.aggregations);
+    for row in rows {
+        let row = row?;
+        if filter
+            .as_ref()
+            .is_none_or(|filter| filter.matches(access, &row))
+        {
+            aggregator.add(access, &row)?;
+        }
+    }
+    aggregator.finish()
+}
+
+/// Filter and aggregate borrowed records in one pass.
+pub fn aggregate_residual<'a>(
+    records: impl IntoIterator<Item = &'a Record>,
+    query: &AggregateQuery,
+) -> Result<AggregateResult, Error> {
+    aggregate_rows(&Borrowed::default(), records.into_iter().map(Ok), query)
 }
 
 fn into_page(page: RowPage<Record>) -> Page {
     Page {
         records: page.rows,
         next_cursor: page.next_cursor,
+        truncated: page.truncated,
     }
 }
 
@@ -148,6 +193,7 @@ pub fn execute_residual<'a>(
     Ok(Page {
         records: page.rows.into_iter().cloned().collect(),
         next_cursor: page.next_cursor,
+        truncated: page.truncated,
     })
 }
 

@@ -55,22 +55,21 @@ pub(super) fn roll_back(table: &mut Table, undo: Undo) {
 /// Apply one mutation in place, logging the prior state of the touched row.
 pub(super) fn apply(
     table: &mut Table,
-    primary_key: &ApiName,
+    primary_key: &[ApiName],
     mutation: &Mutation,
     next_revision: impl Fn() -> Revision,
     undo: &mut Undo,
 ) -> Result<i64, Error> {
     match mutation {
         Mutation::Create { values } => {
-            let key = values.get(primary_key).map(Key::from).ok_or_else(|| {
-                Error::bad_request(format!("memory batch create requires '{primary_key}'"))
-            })?;
-            if table.rows.contains_key(&key) {
+            let key = Record::key_of(primary_key, values)?;
+            let slot = table.slot(&key);
+            if table.rows.contains_key(&slot) {
                 return Err(Error::conflict(format!("record '{key}' already exists")));
             }
-            let row = table.row(key.clone(), values, next_revision());
-            table.replace(&key, Some(row));
-            undo.push((key, None));
+            let row = table.row(key, values, next_revision());
+            table.replace(&slot, Some(row));
+            undo.push((slot, None));
             Ok(1)
         }
         Mutation::Update {
@@ -112,9 +111,7 @@ pub(super) fn apply(
             expected_revision,
             preconditions,
         } => {
-            let key = values.get(primary_key).map(Key::from).ok_or_else(|| {
-                Error::bad_request(format!("memory batch upsert requires '{primary_key}'"))
-            })?;
+            let key = Record::key_of(primary_key, values)?;
             if let Some(row) = table.rows.get(&key) {
                 check_revision(row, expected_revision.as_ref())?;
                 check_preconditions(table, row, preconditions)?;

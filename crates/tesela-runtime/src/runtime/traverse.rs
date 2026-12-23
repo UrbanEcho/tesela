@@ -5,8 +5,8 @@ use std::collections::BinaryHeap;
 
 use super::*;
 
-/// Linked keys looked up per target query, and the page size of each of that
-/// query's own cursor walk. A bound on one backend call, never on rows.
+/// Linked keys looked up per target query. A bound on one backend call, never on
+/// rows.
 const LINK_CHUNK: usize = 256;
 
 /// A record ranked by the query's total order.
@@ -49,17 +49,20 @@ impl<'a> KeysetTopK<'a> {
         }
     }
 
-    fn offer(&mut self, record: Record) {
+    /// Offer a record; `false` means it ranks after everything kept.
+    fn offer(&mut self, record: Record) -> bool {
         let entry = Ranked {
             record,
             sort: self.sort,
         };
-        if self.heap.len() < self.keep {
-            self.heap.push(entry);
-        } else if self.heap.peek().is_some_and(|worst| entry < *worst) {
+        if self.heap.len() >= self.keep {
+            if self.heap.peek().is_none_or(|worst| entry >= *worst) {
+                return false;
+            }
             self.heap.pop();
-            self.heap.push(entry);
         }
+        self.heap.push(entry);
+        true
     }
 
     fn into_sorted(self) -> Vec<Record> {
@@ -71,16 +74,72 @@ impl<'a> KeysetTopK<'a> {
     }
 }
 
+/// The target records a matching rule links to one source record.
+///
+/// `None` means the source lacks a value the rule reads, so nothing matches.
+fn linked_filter(link: &CompiledLinkType, source: &Record) -> Result<Option<Filter>, Error> {
+    if !link.is_filterable() {
+        return Err(Error::unsupported(format!(
+            "link '{link}' has no resolver and no rule that a filter can answer"
+        )));
+    }
+    let mut conditions = Vec::with_capacity(link.matching().len());
+    for condition in link.matching() {
+        let Some(value) = source
+            .values
+            .get(condition.from())
+            .filter(|value| !value.is_null())
+        else {
+            return Ok(None);
+        };
+        conditions.push(match condition {
+            LinkCondition::Near { to, tolerance, .. } => {
+                let (low, high) = around(value, tolerance.amount()).ok_or_else(|| {
+                    Error::validation(format!(
+                        "link '{link}' measures a distance from '{}', whose value is not a number",
+                        condition.from()
+                    ))
+                })?;
+                Filter::between(to.clone(), low, high)
+            }
+            _ => Filter::eq(condition.to().clone(), value.clone()),
+        });
+    }
+    Ok(Filter::all(conditions))
+}
+
+/// The inclusive range of numbers at most `tolerance` away from `value`.
+///
+/// Integers stay exact when the tolerance is whole.
+fn around(value: &Value, tolerance: f64) -> Option<(Value, Value)> {
+    const EXACT: f64 = 9_007_199_254_740_992.0;
+    if let Some(center) = value.as_i64()
+        && tolerance.fract() == 0.0
+        && tolerance <= EXACT
+    {
+        let reach = tolerance as i64;
+        return Some((
+            Value::integer(center.saturating_sub(reach)),
+            Value::integer(center.saturating_add(reach)),
+        ));
+    }
+    let center = value.as_f64()?;
+    Some((
+        Value::float(center - tolerance),
+        Value::float(center + tolerance),
+    ))
+}
+
 impl Runtime {
     /// Traverse across independently bound source, link, and target backends.
     ///
-    /// The resolver returns the complete adjacency key list
-    /// ([`LinkResolver::linked_keys`]); that is materialization, not
-    /// truncation, and can become a paged resolver later. Target rows are read
-    /// in chunks of linked keys, each chunk followed through its own cursors to
-    /// exhaustion, and merged into the page by the shared total order. The
-    /// returned cursor is scoped to the source record, link, target, filter and
-    /// sort, so the walk reaches every linked row exactly once.
+    /// A bound resolver returns the complete adjacency key list
+    /// ([`LinkResolver::linked_keys`]), whose target rows are read in chunks.
+    /// Without one, the link's matching rule becomes a single filter over the
+    /// target. Either way each walk stops at the first row that ranks after the
+    /// page, and the walks are merged by the shared total order. The returned
+    /// cursor is scoped to the source record, link, target, filter and sort, so
+    /// following it reaches every linked row exactly once.
     pub fn traverse(
         &self,
         context: &ExecutionContext,
@@ -114,10 +173,9 @@ impl Runtime {
         ensure_approval(context, source.api_name(), &source_decision)?;
         let source_backend = object_backend(&snapshot, source)?;
         context.charge_backend_call()?;
-        let source_filter = Filter::eq(
-            source.primary_key().api_name().clone(),
-            query.source_pk.to_value(),
-        );
+        check_key(source, &query.source_pk)?;
+        let source_filter =
+            Filter::identifies(source.primary_key(), std::slice::from_ref(&query.source_pk))?;
         let source_filter = source_decision
             .row_filter
             .map_or(source_filter.clone(), |policy| {
@@ -163,13 +221,22 @@ impl Runtime {
         let approval_required = decision.require_approval
             || source_decision.require_approval
             || target_decision.require_approval;
-        let resolver = snapshot
+        let selections = match snapshot
             .links
             .get(link.id().index())
             .and_then(Option::as_ref)
-            .ok_or_else(|| Error::unsupported(format!("link '{link_name}' is not bound")))?;
-        context.charge_backend_call()?;
-        let keys = resolver.linked_keys(context, link_name, target.api_name(), &query.source_pk)?;
+        {
+            Some(resolver) => {
+                let key = target.require_identity()?;
+                context.charge_backend_call()?;
+                resolver
+                    .linked_keys(context, link_name, target.api_name(), &query.source_pk)?
+                    .chunks(LINK_CHUNK)
+                    .map(|chunk| Filter::identifies(key, chunk))
+                    .collect::<Result<Vec<_>, _>>()?
+            }
+            None => linked_filter(link, &source_record)?.into_iter().collect(),
+        };
         let target_backend = object_backend(&snapshot, target)?;
         decision
             .redactions
@@ -191,9 +258,7 @@ impl Runtime {
                 Filter::and(vec![existing, policy])
             }));
         }
-        if let Some(cursor) = &query.cursor {
-            cursor.check_token()?;
-        }
+        check_cursor(target, query.cursor.as_ref())?;
         let limit = effective_limit(query.limit.map(i64::from), self.max_query_limit)?;
         let scope = format!(
             "traverse:{}:{}:{link_name}:{}",
@@ -208,29 +273,29 @@ impl Runtime {
             .transpose()?;
         let after = position
             .as_ref()
-            .map(|position| position.to_filter(&query.sort, target.primary_key().api_name()));
+            .map(|position| position.to_filter(&query.sort, target.primary_key()))
+            .transpose()?;
         // Bounded state: at most `limit + 1` rows survive, plus one sub-page.
         let guarded = self.guards(context, target.api_name());
-        let mut best = KeysetTopK::new(limit.saturating_add(1), &query.sort);
-        for chunk in keys.chunks(LINK_CHUNK) {
-            let mut conjunction = vec![Filter::is_in(
-                target.primary_key().api_name().clone(),
-                chunk.iter().map(Key::to_value).collect(),
-            )];
+        let keep = limit.saturating_add(1);
+        let mut best = KeysetTopK::new(keep, &query.sort);
+        let mut unreachable = false;
+        for selection in selections {
+            let mut conjunction = vec![selection];
             conjunction.extend(base_filter.clone());
             conjunction.extend(after.clone());
             let sub_query = Query {
                 filter: Some(Filter::and(conjunction)),
                 sort: query.sort.clone(),
-                limit: Some(LINK_CHUNK as i32),
+                limit: Some(i32::try_from(keep).unwrap_or(i32::MAX)),
                 cursor: None,
                 fields: None,
             };
-            // Follow this chunk's own cursors to exhaustion: the final page of
-            // the traversal must see every linked row that follows the position.
+            // Rows arrive in the page's own order, so the first one that ranks
+            // after the page ends this walk: every later row ranks after it.
             let mut sub_cursor = None;
             let mut walk = CursorWalk::default();
-            loop {
+            'walk: loop {
                 context.check(Operation::Traverse, link_name)?;
                 context.charge_backend_call()?;
                 let page = target_backend.search(
@@ -241,6 +306,7 @@ impl Runtime {
                         ..sub_query.clone()
                     },
                 )?;
+                unreachable |= page.truncated;
                 walk.advance(page.records.is_empty(), page.next_cursor.as_ref())?;
                 let records = if guarded {
                     self.admit(context, target.api_name(), page.records)?
@@ -251,8 +317,9 @@ impl Runtime {
                     if position
                         .as_ref()
                         .is_none_or(|position| position.is_after(&record, &query.sort))
+                        && !best.offer(record)
                     {
-                        best.offer(record);
+                        break 'walk;
                     }
                 }
                 sub_cursor = page.next_cursor;
@@ -267,13 +334,15 @@ impl Runtime {
         // Charge the rows returned, as `search` does; scanned rows are not
         // charged, so following cursors never exhausts the budget early.
         context.charge_rows(records.len() as u64)?;
+        let identified = !target.primary_key().is_empty();
         let next_cursor = records
             .last()
-            .filter(|_| has_more)
+            .filter(|_| has_more && identified)
             .map(|last| Cursor::encode(&scope, base_filter.as_ref(), &query.sort, last));
         let mut page = Page {
             records,
             next_cursor,
+            truncated: !identified && (has_more || unreachable),
         };
         decision.redactions.sort();
         decision.redactions.dedup();
@@ -283,7 +352,7 @@ impl Runtime {
         project_fields(
             &mut page.records,
             query.fields.as_deref(),
-            target.primary_key().api_name(),
+            target.primary_key(),
         );
         Ok(self.finish(
             context,

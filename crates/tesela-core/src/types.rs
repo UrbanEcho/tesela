@@ -57,6 +57,12 @@ impl DataType {
         )
     }
 
+    /// Whether values are points in time.
+    #[must_use]
+    pub const fn is_temporal(self) -> bool {
+        matches!(self, Self::Date | Self::Timestamp | Self::TimestampTz)
+    }
+
     /// Whether values have a meaningful order, for ranges and extrema.
     #[must_use]
     pub const fn is_ordered(self) -> bool {
@@ -149,8 +155,34 @@ pub enum LinkCardinality {
     OneToOne,
     /// One-to-many relationship.
     OneToMany,
-    /// Many-to-many relationship (requires junction table).
+    /// Many-to-one relationship.
+    ManyToOne,
+    /// Many-to-many relationship.
     ManyToMany,
+}
+
+impl LinkCardinality {
+    /// Whether one source record reaches at most one target record.
+    #[must_use]
+    pub const fn target_is_unique(self) -> bool {
+        matches!(self, Self::OneToOne | Self::ManyToOne)
+    }
+
+    /// Whether one target record is reached from at most one source record.
+    #[must_use]
+    pub const fn source_is_unique(self) -> bool {
+        matches!(self, Self::OneToOne | Self::OneToMany)
+    }
+
+    /// The same relationship read from target to source.
+    #[must_use]
+    pub const fn reversed(self) -> Self {
+        match self {
+            Self::OneToMany => Self::ManyToOne,
+            Self::ManyToOne => Self::OneToMany,
+            symmetric => symmetric,
+        }
+    }
 }
 
 /// Risk classification for actions.

@@ -17,13 +17,14 @@ use tesela_core::{
     Value,
 };
 use tesela_ir::{
-    ActionResult, AggregateResult, Cursor, Filter, MutationResult, Page, Record,
+    ActionResult, AggregateResult, Cursor, Filter, LinkCondition, MutationResult, Page, Record,
     SemanticFingerprint, Spec,
 };
 
 use crate::capability::{Capability, CapabilityCatalog, CapabilityInvocation, ToolExposure};
 use crate::compile::{
-    CompiledObjectType, CompiledOntology, CompiledProperty, CompiledQuery, compile_filter,
+    CompiledLinkType, CompiledObjectType, CompiledOntology, CompiledProperty, CompiledQuery,
+    compile_filter,
 };
 
 /// A machine-readable explanation of an operation before execution.

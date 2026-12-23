@@ -6,7 +6,8 @@ from ._native import TeselaError as Error
 from .backend import backend
 from .context import Budget, Cancellation, Context, budget, context
 from .expr import AggregateExpr, Expr, Order, col, count, lit
-from .model import LinkDefinition, Vector, action, field, link, object, trait, vector
+from .model import (Condition, LinkDefinition, Vector, action, equal, field, link, near,
+                    object, spatial, trait, vector)
 from .plan import (Aggregate, AggregationResult, Batch, BatchResult, Create, Delete,
                    Execution, Get, Page, Query, Traverse, Update, Upsert, batch,
                    create, delete, get, query, traverse, update, upsert)
@@ -40,10 +41,10 @@ class ErrorCode(str, Enum):
 
 __all__ = [
     "Aggregate", "AggregateExpr", "AggregationResult", "Batch", "BatchResult", "Budget",
-    "Cancellation", "Context", "Create", "Delete", "Error", "ErrorCode", "Execution", "Expr",
+    "Cancellation", "Condition", "Context", "Create", "Delete", "Error", "ErrorCode", "Execution", "Expr",
     "Get", "LinkDefinition", "MemoryBackend", "Order", "Page", "Query", "Runtime", "Schema",
     "Traverse", "Update", "Upsert",
     "Vector", "action", "backend", "batch", "budget", "col", "context",
-    "count", "create", "delete", "field", "get", "link", "lit", "object", "policy",
-    "query", "raw", "trait", "traverse", "types", "update", "upsert", "vector",
+    "count", "create", "delete", "equal", "field", "get", "link", "lit", "near", "object", "policy",
+    "query", "raw", "spatial", "trait", "traverse", "types", "update", "upsert", "vector",
 ]

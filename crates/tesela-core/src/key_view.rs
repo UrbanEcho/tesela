@@ -21,7 +21,8 @@ const fn value_rank(value: &Json) -> u8 {
         Json::Bool(_) => 1,
         Json::Number(_) => 2,
         Json::String(_) => 3,
-        Json::Array(_) | Json::Object(_) => 4,
+        Json::Object(_) => 4,
+        Json::Array(_) => 5,
     }
 }
 
@@ -29,8 +30,8 @@ impl Key {
     /// Compare this key with the key `value` would project to, without
     /// allocating for scalars.
     ///
-    /// Equivalent to `self.cmp(&Key::from(value))`. Arrays and objects have no
-    /// scalar identity and fall back to the canonical-bytes projection.
+    /// Equivalent to `self.cmp(&Key::from(value))`. Arrays and objects fall
+    /// back to the projected key.
     #[must_use]
     pub fn cmp_value(&self, value: &Value) -> Ordering {
         let json = &value.0;
@@ -90,6 +91,9 @@ fn hash_key(key: &Key) -> u64 {
         }
         Key::Str(value) => mix_bytes(mix(0, tag), value.as_bytes()),
         Key::Bytes(value) => mix_bytes(mix(0, tag), value),
+        Key::Tuple(parts) => parts
+            .iter()
+            .fold(mix(0, tag), |state, part| mix(state, hash_key(part))),
     };
     finish(state)
 }

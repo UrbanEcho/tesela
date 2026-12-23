@@ -356,7 +356,7 @@ mod tests {
             api_name: ApiName::from(name),
             display: None,
             description: None,
-            primary_key: ApiName::from("id"),
+            primary_key: vec![ApiName::from("id")],
             properties: vec![property("id")],
             traits: Vec::new(),
             tags: Vec::new(),
@@ -438,7 +438,8 @@ mod tests {
             display: None,
             from: ApiName::from("customer"),
             to: ApiName::from("order"),
-            cardinality: LinkCardinality::OneToMany,
+            matching: Vec::new(),
+            cardinality: Some(LinkCardinality::OneToMany),
             inverse: None,
             deprecated_at: None,
         });

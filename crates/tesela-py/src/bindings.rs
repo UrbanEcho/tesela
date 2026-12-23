@@ -1,212 +1,17 @@
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
-use std::collections::BTreeMap;
 use std::sync::Arc;
-use tesela::Error;
-use tesela::raw::MemoryBackend;
-use tesela::raw::{ActionExecutor, Backend, BackendCapabilities, BindingsBuilder, LinkResolver};
-use tesela::raw::{ActionRequest, AggregateQuery, Mutation, Query, Runtime};
 use tesela::raw::{
-    ActionResult, AggregateResult, ApiName, Key, MutationResult, Page, Record, Spec, Value,
+    Backend, BackendCapabilities, BindingsBuilder, MemoryBackend, PolicyEngine, Runtime, Spec,
 };
-use tesela::raw::{ExecutionContext, PolicyDecision, PolicyEngine, PolicyRequest};
 
 use crate::TeselaError;
-use crate::conversion::{callback, decode, encode, name, runtime_error};
+use crate::callbacks::{PythonAction, PythonBackend, PythonLink, PythonPolicy};
+use crate::conversion::{decode, encode, name, runtime_error};
 
 #[path = "python_context.rs"]
 mod python_context;
 use python_context::context_from_py;
-
-fn context_payload(context: &ExecutionContext) -> serde_json::Value {
-    serde_json::json!({
-        "principal": context.principal(),
-        "request_id": context.request_id(),
-        "approvals": context.approvals(),
-        "authority": context.authority(),
-        "deadline_seconds": context.remaining().map(|duration| duration.as_secs_f64()),
-        "budget": {
-            "calls": context.budget().backend_calls,
-            "rows": context.budget().rows,
-            "bytes": context.budget().bytes,
-            "external_cost": context.budget().external_cost,
-            "wall_time_seconds": context.budget().wall_time.map(|duration| duration.as_secs_f64()),
-        },
-        "cancelled": context.is_cancelled(),
-    })
-}
-
-struct PythonBackend {
-    object: Py<PyAny>,
-    capabilities: BackendCapabilities,
-    scan: bool,
-    /// Property holding the primary key, needed to push a keyset position down.
-    primary_key: ApiName,
-}
-impl Backend for PythonBackend {
-    fn backend_type(&self) -> &str {
-        "python"
-    }
-    fn capabilities(&self) -> BackendCapabilities {
-        self.capabilities.clone()
-    }
-    fn search(
-        &self,
-        context: &ExecutionContext,
-        object: &ApiName,
-        query: &Query,
-    ) -> Result<Page, Error> {
-        let payload = serde_json::json!({"context":context_payload(context),"object_type":object,"query":query});
-        if self.scan {
-            let records: Vec<Record> = callback(&self.object, "scan", payload)?;
-            tesela::raw::execute_residual(
-                records.iter(),
-                query,
-                object.as_str(),
-                tesela::raw::ScanOrder::Arbitrary,
-            )
-        } else {
-            // The host returns one page of rows under the pushed-down keyset
-            // filter; the cursor is derived here, never reported by Python.
-            tesela::raw::native_page(object.as_str(), &self.primary_key, query, |pushdown| {
-                let payload = serde_json::json!({"context":context_payload(context),"object_type":object,"query":pushdown});
-                callback::<Page>(&self.object, "search", payload).map(|page| page.records)
-            })
-        }
-    }
-    fn get(
-        &self,
-        context: &ExecutionContext,
-        object: &ApiName,
-        key: &Key,
-    ) -> Result<Option<Record>, Error> {
-        callback(
-            &self.object,
-            "get",
-            serde_json::json!({"context":context_payload(context),"object_type":object,"primary_key":key}),
-        )
-    }
-    fn create(
-        &self,
-        context: &ExecutionContext,
-        object: &ApiName,
-        key: Key,
-        values: BTreeMap<ApiName, Value>,
-    ) -> Result<MutationResult, Error> {
-        callback(
-            &self.object,
-            "create",
-            serde_json::json!({"context":context_payload(context),"object_type":object,"primary_key":key,"values":values}),
-        )
-    }
-    fn update(
-        &self,
-        context: &ExecutionContext,
-        object: &ApiName,
-        key: &Key,
-        values: BTreeMap<ApiName, Value>,
-        expected: Option<&tesela::raw::Revision>,
-    ) -> Result<MutationResult, Error> {
-        callback(
-            &self.object,
-            "update",
-            serde_json::json!({"context":context_payload(context),"object_type":object,"primary_key":key,"values":values,"expected_revision":expected}),
-        )
-    }
-    fn delete(
-        &self,
-        context: &ExecutionContext,
-        object: &ApiName,
-        key: &Key,
-        expected: Option<&tesela::raw::Revision>,
-    ) -> Result<MutationResult, Error> {
-        callback(
-            &self.object,
-            "delete",
-            serde_json::json!({"context":context_payload(context),"object_type":object,"primary_key":key,"expected_revision":expected}),
-        )
-    }
-    fn upsert(
-        &self,
-        context: &ExecutionContext,
-        object: &ApiName,
-        key: Key,
-        values: BTreeMap<ApiName, Value>,
-        expected: Option<&tesela::raw::Revision>,
-    ) -> Result<MutationResult, Error> {
-        callback(
-            &self.object,
-            "upsert",
-            serde_json::json!({"context":context_payload(context),"object_type":object,"primary_key":key,"values":values,"expected_revision":expected}),
-        )
-    }
-    fn batch(
-        &self,
-        context: &ExecutionContext,
-        object: &ApiName,
-        primary_key: &ApiName,
-        mutations: &[Mutation],
-    ) -> Result<MutationResult, Error> {
-        callback(
-            &self.object,
-            "batch",
-            serde_json::json!({"context":context_payload(context),"object_type":object,"primary_key":primary_key,"mutations":mutations}),
-        )
-    }
-    fn aggregate(
-        &self,
-        context: &ExecutionContext,
-        object: &ApiName,
-        query: &AggregateQuery,
-    ) -> Result<AggregateResult, Error> {
-        callback(
-            &self.object,
-            "aggregate",
-            serde_json::json!({"context":context_payload(context),"object_type":object,"query":query}),
-        )
-    }
-}
-
-struct PythonLink(Py<PyAny>);
-impl LinkResolver for PythonLink {
-    fn linked_keys(
-        &self,
-        context: &ExecutionContext,
-        link: &ApiName,
-        target: &ApiName,
-        source: &Key,
-    ) -> Result<Vec<Key>, Error> {
-        callback(
-            &self.0,
-            "linked_keys",
-            serde_json::json!({"context":context_payload(context),"link":link,"target":target,"source_key":source}),
-        )
-    }
-}
-struct PythonAction(Py<PyAny>);
-impl ActionExecutor for PythonAction {
-    fn execute(
-        &self,
-        context: &ExecutionContext,
-        request: &ActionRequest,
-    ) -> Result<ActionResult, Error> {
-        callback(
-            &self.0,
-            "execute",
-            serde_json::json!({"context":context_payload(context),"request":request}),
-        )
-    }
-}
-struct PythonPolicy(Py<PyAny>);
-impl PolicyEngine for PythonPolicy {
-    fn evaluate(&self, request: &PolicyRequest<'_>) -> Result<PolicyDecision, Error> {
-        callback(
-            &self.0,
-            "evaluate",
-            serde_json::json!({"request":{"context":context_payload(request.context),"operation":request.operation,"resource_kind":request.resource_kind,"resource":request.resource,"input":request.input}}),
-        )
-    }
-}
 
 #[pyclass]
 struct NativeMemoryBackend {
@@ -284,10 +89,11 @@ impl NativeRuntime {
                             delete: has("delete"),
                             upsert: has("upsert"),
                             batch: has("batch"),
-                            aggregate: has("aggregate"),
+                            aggregate: has("aggregate") || has("scan"),
                             conditional_mutation: has("update") || has("delete") || has("upsert"),
                         },
                         scan: has("scan") && !has("search"),
+                        aggregates: has("aggregate"),
                         object,
                     })
                 };

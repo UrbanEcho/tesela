@@ -27,6 +27,7 @@ class PageResult(TypedDict):
 
     records: list[dict[str, Any]]
     next_cursor: NotRequired[str | None]
+    truncated: NotRequired[bool]
 
 
 class SearchResult(TypedDict):

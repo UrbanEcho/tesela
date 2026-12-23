@@ -277,6 +277,12 @@ impl Runtime {
         match &step.output {
             InvocationOutput::Page(first) => {
                 let mut values: Vec<Json> = first.records.iter().filter_map(record_value).collect();
+                if first.truncated {
+                    return Err(Error::validation(format!(
+                        "step {id} matched more rows than one page and its records have no \
+                         primary key to continue from; narrow its filter or raise its limit"
+                    )));
+                }
                 let mut next = first.next_cursor.clone();
                 let mut walk = CursorWalk::default();
                 while let Some(cursor) = next.take() {

@@ -1,3 +1,5 @@
+use tesela_ir::{LinkCondition, Tolerance};
+
 use super::*;
 
 /// A link type with its endpoints resolved to object type ids.
@@ -8,7 +10,10 @@ pub struct CompiledLinkType {
     pub(super) display: Option<String>,
     pub(super) from: ObjectTypeId,
     pub(super) to: ObjectTypeId,
-    pub(super) cardinality: LinkCardinality,
+    pub(super) matching: Vec<LinkCondition>,
+    pub(super) cardinality: Option<LinkCardinality>,
+    pub(super) source_is_unique: bool,
+    pub(super) target_is_unique: bool,
     pub(super) inverse: Option<LinkId>,
     pub(super) deprecated_at: Option<String>,
 }
@@ -44,10 +49,49 @@ impl CompiledLinkType {
         self.to
     }
 
-    /// Declared cardinality.
+    /// Conditions that must all hold for two records to be linked; empty when
+    /// only a resolver can tell.
     #[must_use]
-    pub fn cardinality(&self) -> LinkCardinality {
+    pub fn matching(&self) -> &[LinkCondition] {
+        &self.matching
+    }
+
+    /// Declared cardinality; `None` when it is unknown.
+    #[must_use]
+    pub fn cardinality(&self) -> Option<LinkCardinality> {
         self.cardinality
+    }
+
+    /// Whether one source record reaches at most one target record.
+    ///
+    /// True when declared, or when the rule equates the whole target key.
+    /// Following the link then never repeats a source record.
+    #[must_use]
+    pub fn target_is_unique(&self) -> bool {
+        self.target_is_unique
+    }
+
+    /// Whether one target record is reached from at most one source record.
+    #[must_use]
+    pub fn source_is_unique(&self) -> bool {
+        self.source_is_unique
+    }
+
+    /// Whether the rule can be answered with a filter over the target, so the
+    /// link needs no resolver.
+    #[must_use]
+    pub fn is_filterable(&self) -> bool {
+        !self.matching.is_empty()
+            && self.matching.iter().all(|condition| {
+                matches!(
+                    condition,
+                    LinkCondition::Equal { .. }
+                        | LinkCondition::Near {
+                            tolerance: Tolerance::Number(_),
+                            ..
+                        }
+                )
+            })
     }
 
     /// The link that reads in the opposite direction, when one is declared.

@@ -86,7 +86,7 @@ pub trait Backend: Send + Sync {
         &self,
         context: &ExecutionContext,
         object: &ApiName,
-        primary_key: &ApiName,
+        primary_key: &[ApiName],
         mutations: &[Mutation],
     ) -> Result<MutationResult, Error> {
         let _ = (context, object, primary_key, mutations);
@@ -220,7 +220,7 @@ type UpsertFn = dyn Fn(
     ) -> Result<MutationResult, Error>
     + Send
     + Sync;
-type BatchFn = dyn Fn(&ExecutionContext, &ApiName, &ApiName, &[Mutation]) -> Result<MutationResult, Error>
+type BatchFn = dyn Fn(&ExecutionContext, &ApiName, &[ApiName], &[Mutation]) -> Result<MutationResult, Error>
     + Send
     + Sync;
 type AggregateFn = dyn Fn(&ExecutionContext, &ApiName, &AggregateQuery) -> Result<AggregateResult, Error>

@@ -8,9 +8,7 @@ pub(super) fn check_query(
     query: &Query,
     redactions: &[ApiName],
 ) -> Result<(), Error> {
-    if let Some(cursor) = &query.cursor {
-        cursor.check_token()?;
-    }
+    check_cursor(object, query.cursor.as_ref())?;
     check_filter(object, query.filter.as_ref(), redactions)?;
     check_sort(object, &query.sort, redactions)?;
     check_fields(object, query.fields.as_deref())
@@ -72,13 +70,58 @@ pub(super) fn check_identity_visible(
     object: &CompiledObjectType,
     redactions: &[ApiName],
 ) -> Result<(), Error> {
-    let key = object.primary_key().api_name();
-    if redactions.contains(key) {
-        return Err(Error::policy_denied(format!(
+    match object
+        .primary_key()
+        .iter()
+        .find(|key| redactions.contains(key))
+    {
+        None => Ok(()),
+        Some(key) => Err(Error::policy_denied(format!(
             "records of '{object}' cannot be read: the policy redacts their key '{key}'"
-        )));
+        ))),
     }
-    Ok(())
+}
+
+/// Reject a cursor that cannot be valid for this object type.
+pub(super) fn check_cursor(
+    object: &CompiledObjectType,
+    cursor: Option<&Cursor>,
+) -> Result<(), Error> {
+    let Some(cursor) = cursor else { return Ok(()) };
+    cursor.check_token()?;
+    object.require_identity().map(drop)
+}
+
+/// Reject a key that cannot name a record of this object type.
+pub(super) fn check_key(object: &CompiledObjectType, key: &Key) -> Result<(), Error> {
+    let declared = object.require_identity()?;
+    if key.parts().len() == declared.len() {
+        return Ok(());
+    }
+    Err(Error::validation(format!(
+        "the key of '{object}' has {} values ({}), but {key} has {}",
+        declared.len(),
+        declared
+            .iter()
+            .map(ApiName::as_str)
+            .collect::<Vec<_>>()
+            .join(", "),
+        key.parts().len()
+    )))
+}
+
+/// Reject a mutation that names a record its object type cannot identify.
+pub(super) fn check_subject(object: &CompiledObjectType, mutation: &Mutation) -> Result<(), Error> {
+    match mutation {
+        Mutation::Create { .. } => Ok(()),
+        Mutation::Upsert { .. } => object.require_identity().map(drop),
+        Mutation::Update { primary_key, .. } | Mutation::Delete { primary_key, .. } => {
+            check_key(object, primary_key)
+        }
+        Mutation::Batch { items } => items
+            .iter()
+            .try_for_each(|item| check_subject(object, item)),
+    }
 }
 
 /// Validate an aggregation: names, types, output columns and visibility.

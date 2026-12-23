@@ -1,4 +1,7 @@
+use tesela_ir::LinkCondition;
+
 use super::lower::*;
+use super::matching::*;
 use super::*;
 
 /// The spec compiler: one pass, collecting every problem it finds.
@@ -32,7 +35,8 @@ impl<'a> Compiler<'a> {
 
         let traits = self.compile_traits();
         let (object_types, object_type_index) = self.compile_object_types(&traits);
-        let (link_types, link_type_index) = self.compile_link_types(&object_type_index);
+        let (link_types, link_type_index) =
+            self.compile_link_types(&object_types, &object_type_index);
         let (actions, action_index) = self.compile_actions(&object_type_index);
 
         if self.diagnostics.has_errors() {
@@ -175,15 +179,14 @@ impl<'a> Compiler<'a> {
                 }
             }
 
-            let primary_key =
-                primary_key_id(&item.primary_key, &properties, item, &mut self.diagnostics);
+            check_primary_key(item, &properties, &mut self.diagnostics);
 
             compiled.push(CompiledObjectType {
                 id,
                 api_name: item.api_name.clone(),
                 display: item.display.clone(),
                 description: item.description.clone(),
-                primary_key,
+                primary_key: item.primary_key.clone(),
                 properties,
                 property_index: HashMap::new(),
                 traits: item.traits.clone(),
@@ -207,7 +210,8 @@ impl<'a> Compiler<'a> {
     /// Compile link types, resolving endpoints and checking inverse symmetry.
     fn compile_link_types(
         &mut self,
-        object_types: &HashMap<ApiName, ObjectTypeId>,
+        object_types: &[CompiledObjectType],
+        object_index: &HashMap<ApiName, ObjectTypeId>,
     ) -> (Vec<CompiledLinkType>, HashMap<ApiName, LinkId>) {
         let spec = self.spec;
         let mut index: HashMap<ApiName, LinkId> = HashMap::with_capacity(spec.link_types.len());
@@ -217,8 +221,8 @@ impl<'a> Compiler<'a> {
 
         let mut compiled = Vec::with_capacity(spec.link_types.len());
         for (position, item) in spec.link_types.iter().enumerate() {
-            let from = self.resolve_endpoint(item, &item.from, "from", object_types);
-            let to = self.resolve_endpoint(item, &item.to, "to", object_types);
+            let from = self.resolve_endpoint(item, &item.from, "from", object_index);
+            let to = self.resolve_endpoint(item, &item.to, "to", object_index);
 
             let inverse = match &item.inverse {
                 None => None,
@@ -250,6 +254,16 @@ impl<'a> Compiler<'a> {
                                 .with_api_name(item.api_name.clone()),
                             );
                         }
+                        let mirrored: Vec<LinkCondition> =
+                            other.matching.iter().map(LinkCondition::reversed).collect();
+                        if !same_conditions(&item.matching, &mirrored) {
+                            self.link_error(
+                                item,
+                                &format!(
+                                    "and its inverse '{name}' declare different matching rules"
+                                ),
+                            );
+                        }
                         // Reported per link, not per pair: the fault is in this
                         // link's own declaration, so two links that each name a
                         // different non-reciprocating inverse are two faults and
@@ -272,31 +286,43 @@ impl<'a> Compiler<'a> {
                 },
             };
 
-            if from.is_none() || to.is_none() {
-                // An unresolved endpoint means no id to compile against;
-                // `from`/`to` default to the first object type only so the
-                // record below can be built. The spec is rejected anyway.
-                let fallback = ObjectTypeId::new(0);
-                compiled.push(CompiledLinkType {
-                    id: LinkId::new(position as u32),
-                    api_name: item.api_name.clone(),
-                    display: item.display.clone(),
-                    from: from.unwrap_or(fallback),
-                    to: to.unwrap_or(fallback),
-                    cardinality: item.cardinality,
-                    inverse,
-                    deprecated_at: item.deprecated_at.clone(),
-                });
-                continue;
+            let ends = from
+                .zip(to)
+                .map(|(from, to)| (&object_types[from.index()], &object_types[to.index()]));
+            if let Some((source, target)) = ends {
+                for condition in &item.matching {
+                    if let Some(problem) = condition_problem(condition, source, target) {
+                        self.link_error(item, &format!("has a condition that {problem}"));
+                    }
+                }
             }
-
+            let equal = item
+                .matching
+                .iter()
+                .filter(|condition| matches!(condition, LinkCondition::Equal { .. }));
+            // An unresolved endpoint has been reported and rejects the spec;
+            // the fallback only lets the remaining links be checked.
+            let fallback = ObjectTypeId::new(0);
             compiled.push(CompiledLinkType {
                 id: LinkId::new(position as u32),
                 api_name: item.api_name.clone(),
                 display: item.display.clone(),
-                from: from.expect("checked above"),
-                to: to.expect("checked above"),
+                from: from.unwrap_or(fallback),
+                to: to.unwrap_or(fallback),
+                matching: item.matching.clone(),
                 cardinality: item.cardinality,
+                source_is_unique: item
+                    .cardinality
+                    .is_some_and(LinkCardinality::source_is_unique)
+                    || ends.is_some_and(|(source, _)| {
+                        covers_identity(source, equal.clone().map(LinkCondition::from))
+                    }),
+                target_is_unique: item
+                    .cardinality
+                    .is_some_and(LinkCardinality::target_is_unique)
+                    || ends.is_some_and(|(_, target)| {
+                        covers_identity(target, equal.clone().map(LinkCondition::to))
+                    }),
                 inverse,
                 deprecated_at: item.deprecated_at.clone(),
             });
@@ -372,6 +398,16 @@ impl<'a> Compiler<'a> {
         }
 
         (compiled, index)
+    }
+
+    fn link_error(&mut self, link: &LinkType, problem: &str) {
+        self.diagnostics.push(
+            Diagnostic::error(
+                DiagnosticCode::InvalidLink,
+                format!("link type '{}' {problem}", link.api_name),
+            )
+            .with_api_name(link.api_name.clone()),
+        );
     }
 
     /// Resolve one end of a link type.

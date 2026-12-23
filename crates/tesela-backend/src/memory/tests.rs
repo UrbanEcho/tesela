@@ -74,7 +74,7 @@ fn a_failed_batch_restores_rows_revisions_and_indexes() {
         },
     ];
     let error = backend
-        .batch(&context, &name("order"), &name("id"), &batch)
+        .batch(&context, &name("order"), &[name("id")], &batch)
         .expect_err("missing row aborts the batch");
     assert_eq!(error.code(), tesela_core::ErrorCode::NotFound);
     assert_eq!(backend.len(&name("order")).expect("len"), 3);
@@ -106,7 +106,7 @@ fn preconditions_see_earlier_changes_of_the_same_batch() {
         },
     ];
     let result = backend
-        .batch(&context, &name("order"), &name("id"), &batch)
+        .batch(&context, &name("order"), &[name("id")], &batch)
         .expect("batch");
     assert_eq!(result.rows_affected, Some(2));
 }

@@ -50,8 +50,8 @@ pub struct StaticObjectType {
     pub display: Option<&'static str>,
     /// Optional description.
     pub description: Option<&'static str>,
-    /// Primary key property.
-    pub primary_key: &'static str,
+    /// Properties that together identify a record; empty when none do.
+    pub primary_key: &'static [&'static str],
     /// Static property descriptors.
     pub properties: &'static [StaticProperty],
     /// Trait API names implemented by this object type.
@@ -68,7 +68,11 @@ impl StaticObjectType {
             api_name: ApiName::from(self.api_name),
             display: self.display.map(str::to_string),
             description: self.description.map(str::to_string),
-            primary_key: ApiName::from(self.primary_key),
+            primary_key: self
+                .primary_key
+                .iter()
+                .map(|value| ApiName::from(*value))
+                .collect(),
             properties: self.properties.iter().map(StaticProperty::to_ir).collect(),
             traits: self
                 .traits

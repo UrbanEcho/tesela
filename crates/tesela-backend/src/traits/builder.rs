@@ -131,7 +131,7 @@ impl BackendBuilder {
         handler: impl Fn(
             &ExecutionContext,
             &ApiName,
-            &ApiName,
+            &[ApiName],
             &[Mutation],
         ) -> Result<MutationResult, Error>
         + Send
@@ -250,7 +250,7 @@ impl Backend for BackendBuilder {
         &self,
         context: &ExecutionContext,
         object: &ApiName,
-        primary_key: &ApiName,
+        primary_key: &[ApiName],
         mutations: &[Mutation],
     ) -> Result<MutationResult, Error> {
         self.batch

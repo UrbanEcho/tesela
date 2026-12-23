@@ -9,6 +9,9 @@
 
 ### Breaking
 
+- `ObjectType::primary_key` is a list and may be empty. Several properties can identify a record together, whose `Key::Tuple` is an array on the wire. An object type with no key can be filtered, sorted, aggregated and reached by a link, but its records cannot be fetched, changed or paged past the first page. Rust derives take `key = id`, `key(a, b)` or nothing, with `Object::Key` following as a scalar, a tuple or `()`; Python takes `key="id"`, `key=("a", "b")` or nothing. `Backend::batch`, `native_page` and `KeysetPosition::to_filter` take the key as a slice of names, and arrays project to `Key::Tuple` instead of `Key::Bytes`.
+- `Page` has `truncated`: more rows match and no cursor can reach them, which happens only without a key.
+- `LinkType::cardinality` is optional and gains `many_to_one`. Absent means unknown, and an unknown side is treated as one that may repeat. The Rust and Python facades spell the four cardinalities in full and default to unknown.
 - Numbers compare, hash and group by magnitude: `5`, `5.0` and an unsigned `5` are equal, and integers beyond 2^53 compare exactly with floats. Before, every integer sorted before every float and negative floats sorted backwards, so `3.5 > 5` held.
 - Filters use three-valued logic, as SQL engines do: comparing a missing or null value is unknown and selects nothing, also under `not`, `ne` and `not_in`. Comparing with a null operand is a validation error that points to `is_null`.
 - Aggregates ignore missing values: `count(property)` counts present values, `min` and `max` never return null while a value exists, and `sum` of no value is null. Integer sums are exact and stay integers; a result that does not fit is an error.
@@ -30,6 +33,9 @@
 
 ### Added
 
+- Links can state a matching rule: equality on any number of property pairs, numbers or dates within a tolerance, and spatial relations. Equality and numeric tolerance are answered with a filter over the target, so those links need no resolver; the others still need one and are refused without it. The compiler checks that each condition fits the declared types and derives whether following a link can repeat records.
+- Traversal stops reading at the first row past the requested page instead of reading every linked row.
+- Repositories and Python scans aggregate in one pass over the rows (`aggregate_rows`, `aggregate_residual`) instead of paging through the whole scan.
 - Added `conformance::verify_semantics`, which checks the rows a backend's filters select and the values its aggregates return against a written table.
 
 - Added the opaque keyset `Cursor`, `KeysetPosition` and the shared record order (`Sort`, `SortDirection`, `compare_records`) to `tesela-ir`. Pagination has one mechanism: the requested sort plus a mandatory primary-key tiebreak, where missing and `null` sort together before present values under `Asc`. `tesela-backend` re-exports the order types unchanged.

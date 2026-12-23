@@ -1,7 +1,7 @@
 //! The filter AST shared by queries and policy row filters.
 
 use serde::{Deserialize, Serialize};
-use tesela_core::{ApiName, FilterOp, Value};
+use tesela_core::{ApiName, Error, FilterOp, Key, Value};
 
 /// A filter predicate over record values.
 ///
@@ -51,6 +51,59 @@ impl Filter {
             field: Some(field),
             value: None,
             values,
+            args: Vec::new(),
+        }
+    }
+
+    /// Select the records identified by any of `keys`.
+    ///
+    /// `primary_key` names the properties that hold the key, in key order.
+    pub fn identifies(primary_key: &[ApiName], keys: &[Key]) -> Result<Self, Error> {
+        if let Some(key) = keys
+            .iter()
+            .find(|key| key.parts().is_empty() || key.parts().len() != primary_key.len())
+        {
+            return Err(Error::validation(format!(
+                "key {key} does not match the primary key ({})",
+                primary_key
+                    .iter()
+                    .map(ApiName::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )));
+        }
+        if let [property] = primary_key {
+            return Ok(match keys {
+                [key] => Self::eq(property.clone(), key.to_value()),
+                _ => Self::is_in(property.clone(), keys.iter().map(Key::to_value).collect()),
+            });
+        }
+        let mut records: Vec<Self> = keys
+            .iter()
+            .map(|key| {
+                Self::and(
+                    primary_key
+                        .iter()
+                        .zip(key.parts())
+                        .map(|(property, part)| Self::eq(property.clone(), part.to_value()))
+                        .collect(),
+                )
+            })
+            .collect();
+        Ok(match records.len() {
+            1 => records.remove(0),
+            _ => Self::or(records),
+        })
+    }
+
+    /// Create an inclusive range filter.
+    #[must_use]
+    pub fn between(field: ApiName, low: impl Into<Value>, high: impl Into<Value>) -> Self {
+        Self {
+            op: FilterOp::Between,
+            field: Some(field),
+            value: None,
+            values: vec![low.into(), high.into()],
             args: Vec::new(),
         }
     }

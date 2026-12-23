@@ -36,7 +36,7 @@ impl Runtime {
         project_fields(
             &mut page.records,
             query.fields.as_deref(),
-            object_type.primary_key().api_name(),
+            object_type.primary_key(),
         );
         Ok(self.finish(
             context,
@@ -72,13 +72,14 @@ impl Runtime {
         ensure_approval(context, object, &decision)?;
         let approval_required = decision.require_approval;
         check_identity_visible(object_type, &decision.redactions)?;
+        check_key(object_type, key)?;
         let backend = object_backend(&snapshot, object_type)?;
         context.charge_backend_call()?;
         let mut record = if let Some(policy_filter) = decision.row_filter.clone() {
             compile_filter(object_type, &policy_filter)?;
             let query = Query {
                 filter: Some(Filter::and(vec![
-                    Filter::eq(object_type.primary_key().api_name().clone(), key.to_value()),
+                    Filter::identifies(object_type.primary_key(), std::slice::from_ref(key))?,
                     policy_filter,
                 ])),
                 limit: Some(1),
@@ -159,6 +160,7 @@ impl Runtime {
                 "mutation requires approval",
             ));
         }
+        check_subject(object_type, &mutation)?;
         for precondition in caller_preconditions(&mutation) {
             check_filter(object_type, Some(precondition), &decision.redactions)?;
         }
@@ -337,7 +339,7 @@ fn prepare_mutation(
             check_values(&values)?;
             check_row(&values)?;
             let expected_revision = if decision.row_filter.is_some() || !preconditions.is_empty() {
-                let key = primary_key(object, &values)?;
+                let key = record_key(object, &values)?;
                 let current = load(&key)?;
                 check_row(&current.values)?;
                 check_preconditions(object, &current, &preconditions)?;

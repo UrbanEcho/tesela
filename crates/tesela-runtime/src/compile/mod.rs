@@ -44,6 +44,7 @@ use tesela_ir::{
 mod compiler;
 mod entity;
 mod lower;
+mod matching;
 mod ontology;
 mod query;
 mod relation;

@@ -228,7 +228,7 @@ pub struct CompiledObjectType {
     pub(super) api_name: ApiName,
     pub(super) display: Option<String>,
     pub(super) description: Option<String>,
-    pub(super) primary_key: PropertyId,
+    pub(super) primary_key: Vec<ApiName>,
     pub(super) properties: Vec<CompiledProperty>,
     pub(super) property_index: HashMap<ApiName, PropertyId>,
     pub(super) traits: Vec<ApiName>,
@@ -299,17 +299,21 @@ impl CompiledObjectType {
         self.properties.get(id.index())
     }
 
-    /// The property that identifies a record.
+    /// The properties that together identify a record; empty when none do.
     #[must_use]
-    pub fn primary_key(&self) -> &CompiledProperty {
-        // The compiler guarantees the id resolves, so this cannot fail.
-        &self.properties[self.primary_key.index()]
+    pub fn primary_key(&self) -> &[ApiName] {
+        &self.primary_key
     }
 
-    /// The id of the primary key property.
-    #[must_use]
-    pub fn primary_key_id(&self) -> PropertyId {
-        self.primary_key
+    /// The primary key, or an error when records cannot be addressed one by one.
+    pub fn require_identity(&self) -> Result<&[ApiName], Error> {
+        if self.primary_key.is_empty() {
+            return Err(Error::unsupported(format!(
+                "object type '{self}' declares no primary key, so one record cannot be \
+                 addressed; filter or aggregate its records instead"
+            )));
+        }
+        Ok(&self.primary_key)
     }
 
     /// Apply declared defaults to a value map in place.

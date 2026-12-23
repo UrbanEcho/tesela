@@ -79,9 +79,19 @@ fn values_schema(object: &CompiledObjectType, required: bool) -> serde_json::Val
     })
 }
 
-/// Schema for the primary key of an object type.
+/// Schema for the primary key of an object type: one scalar, or one value per
+/// key property in declared order.
 fn key_schema(object: &CompiledObjectType) -> serde_json::Value {
-    data_type_schema(object.primary_key().data_type())
+    let mut parts = object
+        .primary_key()
+        .iter()
+        .filter_map(|name| object.property(name))
+        .map(|property| data_type_schema(property.data_type()))
+        .collect::<Vec<_>>();
+    if parts.len() == 1 {
+        return parts.remove(0);
+    }
+    json!({"type": "array", "prefixItems": parts, "minItems": parts.len(), "maxItems": parts.len()})
 }
 
 /// Schema for the property names of an object, used by projections and grouping.

@@ -30,6 +30,9 @@ pub enum InvocationOutput {
         handle: ResultHandle,
         /// Continuation cursor for the next page, when one exists.
         next_cursor: Option<Cursor>,
+        /// More rows match, but no cursor can reach them.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        truncated: bool,
     },
 }
 
@@ -151,15 +154,18 @@ impl Runtime {
         if !retain {
             return Ok(wrap(execution, InvocationOutput::Page));
         }
+        let partial = execution.output.has_more();
         let Page {
             records,
             next_cursor,
+            truncated,
         } = execution.output;
-        let handle = self.retain_records(context, records, sort, next_cursor.is_some())?;
+        let handle = self.retain_records(context, records, sort, partial)?;
         Ok(Execution {
             output: InvocationOutput::Handle {
                 handle,
                 next_cursor,
+                truncated,
             },
             receipt: execution.receipt,
         })

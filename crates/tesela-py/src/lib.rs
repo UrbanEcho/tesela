@@ -1,6 +1,7 @@
 //! Mechanical Python bindings for the curated Tesela facade.
 
 mod bindings;
+mod callbacks;
 mod conversion;
 
 use pyo3::create_exception;

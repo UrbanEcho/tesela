@@ -86,7 +86,8 @@ impl Runtime {
                 check_filter(subject, Some(precondition), &decision.redactions)?;
             }
             let values = value_fields(&request.input)?;
-            let key = primary_key(subject, &values)?;
+            subject.require_identity()?;
+            let key = record_key(subject, &values)?;
             let backend = object_backend(&snapshot, subject)?;
             context.charge_backend_call()?;
             let record = backend

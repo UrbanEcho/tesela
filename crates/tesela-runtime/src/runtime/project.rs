@@ -117,6 +117,7 @@ impl Runtime {
                 .get(object.id().index())
                 .and_then(Option::as_ref);
             let resource = object.api_name();
+            let identified = !object.primary_key().is_empty();
             let description_of = |suffix: &str| format!("{suffix} {resource} objects");
             for (suffix, operation, supported, verbs) in [
                 (
@@ -128,7 +129,7 @@ impl Runtime {
                 (
                     "get",
                     Operation::Read,
-                    backend.is_some_and(|item| item.capabilities().get),
+                    identified && backend.is_some_and(|item| item.capabilities().get),
                     GET_VERBS,
                 ),
                 (
@@ -189,9 +190,9 @@ impl Runtime {
                 for profile in &MUTATIONS {
                     let supported = match profile.suffix {
                         "create" => supports.create,
-                        "update" => supports.update,
-                        "delete" => supports.delete,
-                        _ => supports.upsert,
+                        "update" => identified && supports.update,
+                        "delete" => identified && supports.delete,
+                        _ => identified && supports.upsert,
                     };
                     let name = format!("{resource}.{}", profile.suffix);
                     let decision = supported
@@ -238,10 +239,13 @@ impl Runtime {
             }
         }
         for link in snapshot.ontology.link_types() {
-            let bound = snapshot
-                .links
-                .get(link.id().index())
-                .is_some_and(Option::is_some);
+            let source = snapshot.ontology.object_type_by_id(link.from());
+            let bound = source.is_some_and(|source| !source.primary_key().is_empty())
+                && (link.is_filterable()
+                    || snapshot
+                        .links
+                        .get(link.id().index())
+                        .is_some_and(Option::is_some));
             let decision = bound
                 .then(|| {
                     self.authorize(
@@ -259,7 +263,6 @@ impl Runtime {
                 external: false,
                 idempotent: true,
             };
-            let source = snapshot.ontology.object_type_by_id(link.from());
             let exposure = exposure(
                 decision.is_some(),
                 &task,

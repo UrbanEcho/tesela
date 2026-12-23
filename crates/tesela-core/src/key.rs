@@ -20,15 +20,16 @@ use crate::value::Value;
 
 /// A canonical, hashable, totally-ordered projection of a [`Value`].
 ///
-/// Scalar JSON values map to their natural variants. Arrays and objects, which
-/// have no meaningful scalar identity, are canonicalised to their compact JSON
-/// encoding in [`Key::Bytes`] so that every `Value` has a `Key` and equality is
-/// still exact.
+/// Scalar JSON values map to their natural variants and arrays map to
+/// [`Key::Tuple`], which is also how an identity of several properties is
+/// carried. Objects are canonicalised to their compact JSON encoding in
+/// [`Key::Bytes`] so that every `Value` has a `Key` and equality is still exact.
 ///
 /// Ordering is total and consistent with equality. The variant order is a
-/// deliberate, stable contract (`Null < Bool < Number < String < Bytes`) so that
+/// deliberate, stable contract (`Null < Bool < Number < String < Bytes < Tuple`) so that
 /// ordering group keys produces deterministic output. Numbers order by
-/// magnitude across all three representations.
+/// magnitude across all three representations, and tuples order part by part.
+///
 /// ## Serialization
 ///
 /// A `Key` serializes as the JSON value it was built from — `Key::string("a")`
@@ -54,6 +55,8 @@ pub enum Key {
     Str(Arc<str>),
     /// The canonical JSON encoding of a value with no scalar identity.
     Bytes(Arc<[u8]>),
+    /// Several keys read together, ordered part by part.
+    Tuple(Arc<[Key]>),
 }
 
 /// An `f64` that is `Eq`, `Hash` and `Ord`.
@@ -147,6 +150,7 @@ impl Ord for Key {
             (Self::Bool(left), Self::Bool(right)) => left.cmp(right),
             (Self::Str(left), Self::Str(right)) => left.cmp(right),
             (Self::Bytes(left), Self::Bytes(right)) => left.cmp(right),
+            (Self::Tuple(left), Self::Tuple(right)) => left.cmp(right),
             _ => self.rank().cmp(&other.rank()),
         }
     }
@@ -160,6 +164,7 @@ impl std::hash::Hash for Key {
             Self::Bool(value) => value.hash(state),
             Self::Str(value) => value.hash(state),
             Self::Bytes(value) => value.hash(state),
+            Self::Tuple(parts) => parts.hash(state),
             Self::I64(_) | Self::U64(_) | Self::F64(_) => {
                 state.write_u64(self.number().map_or(0, Number::hash_word));
             }
@@ -176,6 +181,7 @@ impl Key {
             Self::I64(_) | Self::U64(_) | Self::F64(_) => 2,
             Self::Str(_) => 3,
             Self::Bytes(_) => 4,
+            Self::Tuple(_) => 5,
         }
     }
 
@@ -197,6 +203,7 @@ impl Key {
             Self::I64(_) | Self::U64(_) | Self::F64(_) => "number",
             Self::Str(_) => "string",
             Self::Bytes(_) => "struct",
+            Self::Tuple(_) => "array",
         }
     }
 
@@ -267,6 +274,7 @@ impl Key {
             Self::Bytes(value) => serde_json::from_slice(value)
                 .map(Value::new)
                 .unwrap_or_else(|_| Value::string(String::from_utf8_lossy(value).into_owned())),
+            Self::Tuple(parts) => Value::from(parts.iter().map(Self::to_value).collect::<Vec<_>>()),
         }
     }
 }
@@ -285,7 +293,13 @@ impl From<&Value> for Key {
                 },
             },
             Json::String(value) => Self::Str(Arc::from(value.as_str())),
-            // Arrays and objects have no scalar identity. `serde_json` writes
+            Json::Array(items) => Self::Tuple(
+                items
+                    .iter()
+                    .map(|item| Self::from(&Value::new(item.clone())))
+                    .collect(),
+            ),
+            // An object has no scalar identity. `serde_json` writes
             // object keys in sorted order, so the encoding is canonical for a
             // given map regardless of insertion order.
             other => Self::Bytes(Arc::from(
@@ -328,7 +342,7 @@ impl fmt::Display for KeyError {
 impl std::error::Error for KeyError {}
 
 impl Key {
-    /// Build a strict *identity* key, rejecting values that are not stable
+    /// Build a strict scalar *identity* key, rejecting values that are not stable
     /// identities.
     ///
     /// Use this for primary keys, where a float or a nested structure is a
@@ -340,9 +354,49 @@ impl Key {
         match Self::from(value) {
             Self::Null => Err(KeyError::NullKey),
             Self::F64(_) => Err(KeyError::FloatKey),
-            Self::Bytes(_) => Err(KeyError::NotScalar),
+            Self::Bytes(_) | Self::Tuple(_) => Err(KeyError::NotScalar),
             key => Ok(key),
         }
+    }
+
+    /// Build the identity of a record from the values of its key properties.
+    ///
+    /// One value gives a scalar key, several give a [`Key::Tuple`] and none
+    /// gives [`Key::Null`], which marks a record that cannot be addressed.
+    pub fn identity_of<'a>(values: impl IntoIterator<Item = &'a Value>) -> Result<Self, KeyError> {
+        let mut parts = values
+            .into_iter()
+            .map(Self::identity)
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(match parts.len() {
+            0 => Self::Null,
+            1 => parts.remove(0),
+            _ => Self::Tuple(parts.into()),
+        })
+    }
+
+    /// The values this key carries, one per key property.
+    ///
+    /// Empty for [`Key::Null`], the key of a record without identity.
+    #[must_use]
+    pub fn parts(&self) -> &[Self] {
+        match self {
+            Self::Null => &[],
+            Self::Tuple(parts) => parts,
+            scalar => std::slice::from_ref(scalar),
+        }
+    }
+}
+
+impl Serialize for Bits {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_f64(self.get())
+    }
+}
+
+impl<'de> Deserialize<'de> for Bits {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        f64::deserialize(deserializer).map(Self::new)
     }
 }
 
@@ -362,6 +416,7 @@ impl Serialize for Key {
                     serde_json::from_slice(value).map_err(serde::ser::Error::custom)?;
                 decoded.serialize(serializer)
             }
+            Self::Tuple(parts) => serializer.collect_seq(parts.iter()),
         }
     }
 }
@@ -386,6 +441,7 @@ impl fmt::Display for Key {
             Self::F64(bits) => write!(f, "{}", bits.get()),
             Self::Str(value) => f.write_str(value),
             Self::Bytes(value) => f.write_str(&String::from_utf8_lossy(value)),
+            Self::Tuple(_) => write!(f, "{}", self.to_value()),
         }
     }
 }

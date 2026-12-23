@@ -197,7 +197,9 @@ fn to_filter_matches_is_after_over_generated_records() {
         for last in &records {
             let cursor = Cursor::encode("obj", None, &sort, last);
             let position = cursor.decode("obj", None, &sort).unwrap();
-            let predicate = position.to_filter(&sort, &pk_name);
+            let predicate = position
+                .to_filter(&sort, std::slice::from_ref(&pk_name))
+                .expect("the key has one part");
             for candidate in &records {
                 assert_eq!(
                     matches(&predicate, candidate),

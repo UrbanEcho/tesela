@@ -8,8 +8,7 @@ use std::sync::{Arc, RwLock};
 use tesela_core::{ApiName, Error, ExecutionContext, Key, Value, lock_read, lock_write};
 use tesela_ir::{AggregateResult, MutationResult, Page, Record, Revision};
 
-use crate::aggregate::Aggregator;
-use crate::residual::{Predicate, ScanOrder, execute_rows};
+use crate::residual::{ScanOrder, aggregate_rows, execute_rows};
 use crate::{AggregateQuery, Backend, BackendCapabilities, LinkResolver, Mutation, Query};
 
 mod batch;
@@ -143,6 +142,7 @@ impl Backend for MemoryBackend {
         Ok(Page {
             records: page.rows.into_iter().map(|row| table.record(row)).collect(),
             next_cursor: page.next_cursor,
+            truncated: page.truncated,
         })
     }
 
@@ -168,14 +168,15 @@ impl Backend for MemoryBackend {
     ) -> Result<MutationResult, Error> {
         let shared = self.table_or_create(object_type)?;
         let mut table = lock_write(&shared)?;
-        if table.rows.contains_key(&primary_key) {
+        let slot = table.slot(&primary_key);
+        if table.rows.contains_key(&slot) {
             return Err(Error::conflict(format!(
                 "record '{primary_key}' already exists in '{object_type}'"
             )));
         }
-        let row = table.row(primary_key.clone(), &values, self.next_revision());
+        let row = table.row(primary_key, &values, self.next_revision());
         let record = table.record(&row);
-        table.replace(&primary_key, Some(row));
+        table.replace(&slot, Some(row));
         Ok(MutationResult {
             record: Some(record),
             rows_affected: Some(1),
@@ -254,7 +255,7 @@ impl Backend for MemoryBackend {
         &self,
         _context: &ExecutionContext,
         object_type: &ApiName,
-        primary_key: &ApiName,
+        primary_key: &[ApiName],
         mutations: &[Mutation],
     ) -> Result<MutationResult, Error> {
         let shared = self.table_or_create(object_type)?;
@@ -293,21 +294,7 @@ impl Backend for MemoryBackend {
         let empty = Table::default();
         let table = guard.as_deref().unwrap_or(&empty);
         let access = Columns(table);
-        let filter = query
-            .filter
-            .as_ref()
-            .map(|filter| Predicate::compile(&access, filter))
-            .transpose()?;
-        let mut aggregator = Aggregator::new(&access, query.group_by.clone(), &query.aggregations);
-        for row in table.rows.values() {
-            if filter
-                .as_ref()
-                .is_none_or(|filter| filter.matches(&access, &row))
-            {
-                aggregator.add(&access, &row)?;
-            }
-        }
-        aggregator.finish()
+        aggregate_rows(&access, table.rows.values().map(Ok), query)
     }
 }
 

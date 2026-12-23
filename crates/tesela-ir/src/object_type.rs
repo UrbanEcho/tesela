@@ -34,11 +34,14 @@ pub struct ObjectType {
     /// Description.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    /// The property that identifies a record.
+    /// The properties that together identify a record, when any do.
     ///
-    /// This must name a property the object type declares, directly or through
-    /// a trait; the compiler rejects a primary key that does not resolve.
-    pub primary_key: ApiName,
+    /// Empty means the data has no identity: its records can be filtered,
+    /// sorted, aggregated and linked by value, but not addressed one by one.
+    /// Every name must be a property the object type declares, directly or
+    /// through a trait; the compiler rejects a key that does not resolve.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub primary_key: Vec<ApiName>,
     /// Properties declared by this object type.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub properties: Vec<Property>,

@@ -49,7 +49,7 @@ fn runtime(hidden: &'static str) -> Result<(Arc<Runtime>, ExecutionContext), Err
             api_name: name(object),
             display: None,
             description: None,
-            primary_key: name("id"),
+            primary_key: vec![name("id")],
             properties: properties.to_vec(),
             traits: Vec::new(),
             tags: Vec::new(),
@@ -61,7 +61,8 @@ fn runtime(hidden: &'static str) -> Result<(Arc<Runtime>, ExecutionContext), Err
         display: None,
         from: name("person"),
         to: name("visit"),
-        cardinality: LinkCardinality::OneToMany,
+        matching: Vec::new(),
+        cardinality: Some(LinkCardinality::OneToMany),
         inverse: None,
         deprecated_at: None,
     });

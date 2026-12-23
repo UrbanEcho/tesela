@@ -261,7 +261,7 @@ The relationship may be implemented by:
 
 Tesela sees the semantic relationship.
 
-The host owns the resolver.
+When two records are linked by their values, the link states the rule: equal on one or more properties, within a tolerance, or related in space. Otherwise the host owns a resolver.
 
 ## Actions
 

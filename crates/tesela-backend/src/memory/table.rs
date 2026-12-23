@@ -91,9 +91,21 @@ pub(super) struct Table {
     pub(super) dict: Dictionary,
     pub(super) rows: BTreeMap<Key, Row>,
     indexes: HashMap<u32, Index>,
+    /// Rows stored so far without an identity.
+    anonymous: i64,
 }
 
 impl Table {
+    /// Where to store a new row: under its key, or in arrival order when it has
+    /// none.
+    pub(super) fn slot(&mut self, key: &Key) -> Key {
+        if !key.is_null() {
+            return key.clone();
+        }
+        self.anonymous += 1;
+        Key::I64(self.anonymous)
+    }
+
     /// Build a row from field values, interning any new field names.
     pub(super) fn row(
         &mut self,
@@ -155,6 +167,7 @@ impl Table {
             dict,
             rows,
             indexes,
+            ..
         } = self;
         let row = rows.get_mut(key)?;
         let old = keep_old.then(|| row.clone());

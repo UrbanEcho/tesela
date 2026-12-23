@@ -36,7 +36,7 @@ pub(crate) fn sample_spec() -> Spec {
         api_name: ApiName::from("customer"),
         display: Some("Customer".to_string()),
         description: None,
-        primary_key: ApiName::from("id"),
+        primary_key: vec![ApiName::from("id")],
         properties: vec![
             property("id", DataType::String),
             property("name", DataType::String),
@@ -50,7 +50,7 @@ pub(crate) fn sample_spec() -> Spec {
         api_name: ApiName::from("order"),
         display: None,
         description: None,
-        primary_key: ApiName::from("id"),
+        primary_key: vec![ApiName::from("id")],
         properties: vec![property("id", DataType::String)],
         traits: Vec::new(),
         tags: Vec::new(),
@@ -61,7 +61,8 @@ pub(crate) fn sample_spec() -> Spec {
         display: None,
         from: ApiName::from("customer"),
         to: ApiName::from("order"),
-        cardinality: LinkCardinality::OneToMany,
+        matching: Vec::new(),
+        cardinality: Some(LinkCardinality::OneToMany),
         inverse: Some(ApiName::from("owned_by")),
         deprecated_at: None,
     });
@@ -70,7 +71,8 @@ pub(crate) fn sample_spec() -> Spec {
         display: None,
         from: ApiName::from("order"),
         to: ApiName::from("customer"),
-        cardinality: LinkCardinality::ManyToMany,
+        matching: Vec::new(),
+        cardinality: Some(LinkCardinality::ManyToMany),
         inverse: Some(ApiName::from("owns")),
         deprecated_at: None,
     });
@@ -176,8 +178,7 @@ fn property_ids_are_dense_and_type_local() {
             Some(property.api_name())
         );
     }
-    assert_eq!(customer.primary_key_id(), PropertyId::new(0));
-    assert_eq!(customer.primary_key().api_name().as_str(), "id");
+    assert_eq!(customer.primary_key(), [ApiName::from("id")]);
 }
 
 #[test]
@@ -197,7 +198,7 @@ fn an_unsupported_spec_version_is_rejected() {
 #[test]
 fn a_primary_key_that_is_not_a_property_is_rejected() {
     let mut spec = sample_spec();
-    spec.object_types[0].primary_key = ApiName::from("nope");
+    spec.object_types[0].primary_key = vec![ApiName::from("nope")];
     assert_reports(&spec, "which is not one of its properties");
 }
 
@@ -311,7 +312,7 @@ fn a_zero_dimension_vector_is_rejected() {
 #[test]
 fn every_problem_is_reported_at_once() {
     let mut spec = sample_spec();
-    spec.object_types[0].primary_key = ApiName::from("nope");
+    spec.object_types[0].primary_key = vec![ApiName::from("nope")];
     // Drop the inverse declarations first: a broken link endpoint also
     // trips the inverse checks, and this test counts independent faults,
     // not the cascade one fault produces.
@@ -352,7 +353,7 @@ fn warnings_do_not_block_compilation() {
 #[test]
 fn a_spec_error_carries_its_diagnostics_into_the_error_type() {
     let mut spec = sample_spec();
-    spec.object_types[0].primary_key = ApiName::from("nope");
+    spec.object_types[0].primary_key = vec![ApiName::from("nope")];
     let error: Error = CompiledOntology::compile(&spec)
         .expect_err("spec should not compile")
         .into();

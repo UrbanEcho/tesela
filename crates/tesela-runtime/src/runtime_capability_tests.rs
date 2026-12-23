@@ -31,7 +31,7 @@ fn spec() -> Spec {
         api_name: name("customer"),
         display: None,
         description: None,
-        primary_key: name("id"),
+        primary_key: vec![name("id")],
         properties: vec![property("id"), property("tenant_id")],
         traits: Vec::new(),
         tags: Vec::new(),

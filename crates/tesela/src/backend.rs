@@ -177,7 +177,7 @@ impl<T: Object> RawBackend for RepositoryAdapter<T> {
             create: self.builder.create.is_some(),
             update: self.builder.update.is_some(),
             delete: self.builder.delete.is_some(),
-            aggregate: false,
+            aggregate: self.builder.scan.is_some(),
             upsert: false,
             batch: false,
             conditional_mutation: self.builder.update.is_some() || self.builder.delete.is_some(),
@@ -213,7 +213,24 @@ impl<T: Object> RawBackend for RepositoryAdapter<T> {
                 .map(|row| record_from_object(row.object))
                 .collect::<Result<_, _>>()?,
             next_cursor: page.next_cursor,
+            truncated: page.truncated,
         })
+    }
+    fn aggregate(
+        &self,
+        context: &ExecutionContext,
+        _object: &ApiName,
+        query: &raw::AggregateQuery,
+    ) -> Result<raw::AggregateResult, Error> {
+        let values = self
+            .builder
+            .scan
+            .as_ref()
+            .ok_or_else(|| Error::unsupported("scan"))?(context)?;
+        let access = LazyAccess::<T>::new();
+        let result =
+            raw::aggregate_rows(&access, values.map(|object| Ok(access.row(object))), query);
+        access.take_failure().map_or(result, Err)
     }
     fn get(
         &self,
@@ -331,7 +348,7 @@ pub trait Native<T: Object>: Send + Sync {
 
 struct NativeAdapter<T: Object, B: Native<T>> {
     backend: B,
-    primary_key: ApiName,
+    primary_key: Vec<ApiName>,
     marker: PhantomData<fn() -> T>,
 }
 

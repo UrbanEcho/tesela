@@ -16,7 +16,7 @@ class Customer:
     embedding: Annotated[list[float], ts.vector(3)] = ts.field(default_factory=lambda: [0.0, 0.0, 0.0])
 
 
-Referrals = ts.link("referrals", Customer, Customer, cardinality="many")
+Referrals = ts.link("referrals", Customer, Customer, cardinality="one_to_many")
 
 
 @ts.action(returns=Customer, pure=True)

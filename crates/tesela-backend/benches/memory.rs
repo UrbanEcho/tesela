@@ -269,7 +269,7 @@ fn bench_batch(criterion: &mut Criterion) -> Result<(), Error> {
                     backend.batch(
                         black_box(&context),
                         black_box(&customer),
-                        black_box(&key),
+                        black_box(std::slice::from_ref(&key)),
                         black_box(mutations),
                     )
                 });

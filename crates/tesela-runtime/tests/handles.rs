@@ -44,7 +44,7 @@ fn fixture() -> Result<(Arc<Runtime>, ExecutionContext), Error> {
         api_name: name("member"),
         display: None,
         description: None,
-        primary_key: name("id"),
+        primary_key: vec![name("id")],
         properties: vec![property("id"), property("team"), property("city")],
         traits: Vec::new(),
         tags: Vec::new(),

@@ -77,12 +77,13 @@ def _type_definition(annotation: Any) -> tuple[Any, bool, dict[str, Any]]:
 
 
 @dataclass_transform(field_specifiers=(field,), frozen_default=True)
-def object(*, key: str, name: str | None = None, traits: tuple[type, ...] = ()) -> Callable[[type[T]], type[T]]:
+def object(*, key: str | tuple[str, ...] = (), name: str | None = None, traits: tuple[type, ...] = ()) -> Callable[[type[T]], type[T]]:
     def decorate(cls: type[T]) -> type[T]:
         value_type = dataclasses.dataclass(frozen=True)(cls)
         hints = get_type_hints(value_type, include_extras=True)
-        if key not in hints:
-            raise ValueError(f"key {key!r} is not annotated")
+        keys = (key,) if isinstance(key, str) else tuple(key)
+        if missing := [item for item in keys if item not in hints]:
+            raise ValueError(f"key {missing[0]!r} is not annotated")
         properties = []
         fields = {item.name: item for item in dataclasses.fields(cast(Any, value_type))}
         for field_name, annotation in hints.items():
@@ -91,12 +92,12 @@ def object(*, key: str, name: str | None = None, traits: tuple[type, ...] = ()) 
             properties.append({"api_name": field_name, **definition,
                                **({"nullable": True} if nullable else {}),
                                **({"description": description} if description else {})})
-        definition = {"api_name": name or _snake(value_type.__name__), "primary_key": key,
+        definition = {"api_name": name or _snake(value_type.__name__), "primary_key": list(keys),
                       "properties": properties,
                       "traits": [getattr(item, "__tesela_definition__")["api_name"] for item in traits]}
         setattr(value_type, "__tesela_definition__", definition)
         setattr(value_type, "__tesela_hints__", hints)
-        setattr(value_type, "__tesela_key__", key)
+        setattr(value_type, "__tesela_key__", keys)
         setattr(value_type, "__tesela_traits__", traits)
         return value_type
     return decorate
@@ -112,27 +113,77 @@ def trait(cls: type[T]) -> type[T]:
     return cls
 
 
+_CARDINALITIES = {None, "one_to_one", "one_to_many", "many_to_one", "many_to_many"}
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class Condition:
+    """One condition of a link's matching rule, read from source to target."""
+
+    kind: str
+    source: str
+    target: str
+    unit: str | None = None
+    amount: float | None = None
+
+    def _wire(self) -> dict[str, Any]:
+        detail: dict[str, Any] = {}
+        if self.kind == "near":
+            detail = {"tolerance": {self.unit: self.amount}}
+        elif self.kind == "spatial":
+            detail = {"relation": self.unit if self.amount is None else {self.unit: self.amount}}
+        return {"kind": self.kind, "from": self.source, "to": self.target, **detail}
+
+
+def equal(source: str, target: str) -> Condition:
+    """Both values are equal."""
+    return Condition("equal", source, target)
+
+
+def near(source: str, target: str, tolerance: float | datetime.timedelta) -> Condition:
+    """The values differ by at most `tolerance`: a number, or a time span between dates."""
+    if isinstance(tolerance, datetime.timedelta):
+        return Condition("near", source, target, "seconds", tolerance.total_seconds())
+    return Condition("near", source, target, "number", tolerance)
+
+
+def spatial(source: str, target: str, relation: str, *, meters: float | None = None) -> Condition:
+    """The source geometry `contains`, is `within`, `intersects` or is `within_meters` of the target."""
+    if relation not in {"contains", "within", "intersects", "within_meters"}:
+        raise ValueError("relation must be 'contains', 'within', 'intersects' or 'within_meters'")
+    if (meters is not None) != (relation == "within_meters"):
+        raise ValueError("meters is required by 'within_meters' and only accepted there")
+    return Condition("spatial", source, target, relation, meters)
+
+
 @dataclasses.dataclass(frozen=True, slots=True)
 class LinkDefinition(Generic[S, U]):
     name: str
     source: type[S]
     target: type[U]
-    cardinality: str
+    matching: tuple[Condition, ...] = ()
+    cardinality: str | None = None
     inverse: LinkDefinition[U, S] | None = None
 
     def _wire(self) -> dict[str, Any]:
-        cardinality = {"one": "one_to_one", "many": "one_to_many",
-                       "many_to_many": "many_to_many"}[self.cardinality]
         return {"api_name": self.name, "from": _name(self.source), "to": _name(self.target),
-                "cardinality": cardinality,
+                **({"matching": [item._wire() for item in self.matching]} if self.matching else {}),
+                **({"cardinality": self.cardinality} if self.cardinality else {}),
                 **({"inverse": self.inverse.name} if self.inverse else {})}
 
 
-def link(name: str, source: type[S], target: type[U], *, cardinality: str = "many",
+def link(name: str, source: type[S], target: type[U], *, matching: tuple[Condition, ...] = (),
+         cardinality: str | None = None,
          inverse: LinkDefinition[U, S] | None = None) -> LinkDefinition[S, U]:
-    if cardinality not in {"one", "many", "many_to_many"}:
-        raise ValueError("cardinality must be 'one', 'many', or 'many_to_many'")
-    return LinkDefinition(name, source, target, cardinality, inverse)
+    """Relate two objects.
+
+    `matching` states which values make two records match, so no resolver is
+    needed when the runtime can filter by it. Leave `cardinality` out when it is
+    unknown; an unknown side is treated as one that may repeat.
+    """
+    if cardinality not in _CARDINALITIES:
+        raise ValueError(f"cardinality must be one of {sorted(filter(None, _CARDINALITIES))} or omitted")
+    return LinkDefinition(name, source, target, matching, cardinality, inverse)
 
 
 @dataclass_transform(field_specifiers=(field,), frozen_default=True)

@@ -35,7 +35,7 @@ fn spec() -> Spec {
         api_name: name("customer"),
         display: None,
         description: None,
-        primary_key: name("id"),
+        primary_key: vec![name("id")],
         properties: vec![property("id"), property("tenant_id")],
         traits: Vec::new(),
         tags: Vec::new(),
@@ -152,7 +152,7 @@ fn spec_replacement_is_atomic_and_bumps_generation() -> Result<(), Error> {
     let (runtime, _) = runtime()?;
     let before = runtime.ontology().generation();
     let mut invalid = spec();
-    invalid.object_types[0].primary_key = name("missing");
+    invalid.object_types[0].primary_key = vec![name("missing")];
     assert!(runtime.apply_spec(invalid).is_err());
     assert_eq!(runtime.ontology().generation(), before);
     runtime.apply_spec(spec())?;

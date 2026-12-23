@@ -60,14 +60,14 @@ impl<'de> Deserialize<'de> for Revision {
 
 /// A single record.
 ///
-/// A record always has a primary key: a row without one cannot be addressed,
-/// and modelling that as `Option` pushed the same "is this record addressable?"
-/// question into every caller, filter and set operation. The key is a [`Key`]
+/// The key is scalar or a tuple, as the object type declares, and
+/// [`Key::Null`] when the object type declares no identity. It is a [`Key`]
 /// rather than a [`Value`] because an identity must be hashable, totally
 /// ordered and allocation-free to compare.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Record {
-    /// Primary key.
+    /// Primary key; [`Key::Null`] when the record cannot be addressed.
+    #[serde(default = "no_identity", skip_serializing_if = "Key::is_null")]
     pub primary_key: Key,
     /// Field values keyed by property API name.
     #[serde(default)]
@@ -75,6 +75,10 @@ pub struct Record {
     /// The backend's version token for this record, when it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revision: Option<Revision>,
+}
+
+const fn no_identity() -> Key {
+    Key::Null
 }
 
 impl Record {
@@ -85,6 +89,23 @@ impl Record {
             values,
             revision: None,
         }
+    }
+
+    /// The key a record with these values has under a declared primary key.
+    ///
+    /// Every key property must hold a scalar. An empty `primary_key` gives
+    /// [`Key::Null`]: such records have no identity.
+    pub fn key_of(
+        primary_key: &[ApiName],
+        values: &BTreeMap<ApiName, Value>,
+    ) -> Result<Key, Error> {
+        let mut parts = Vec::with_capacity(primary_key.len());
+        for property in primary_key {
+            parts.push(values.get(property).ok_or_else(|| {
+                Error::bad_request(format!("primary key property '{property}' is missing"))
+            })?);
+        }
+        Key::identity_of(parts).map_err(|error| Error::bad_request(error.to_string()))
     }
 
     /// Return a field value by name.
@@ -144,6 +165,19 @@ pub struct Page {
     /// Opaque cursor for the next page, when one exists.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<crate::Cursor>,
+    /// More rows match but no cursor can reach them, because the object type
+    /// declares no identity to resume from. Narrow the filter, raise the limit
+    /// or aggregate instead.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
+}
+
+impl Page {
+    /// Whether rows beyond this page match the query.
+    #[must_use]
+    pub const fn has_more(&self) -> bool {
+        self.next_cursor.is_some() || self.truncated
+    }
 }
 
 /// Result of a mutation.

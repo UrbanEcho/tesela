@@ -117,6 +117,12 @@ impl RuntimeBuilder {
         );
         self
     }
+    /// Declare a relationship whose matching rule answers it, with no resolver.
+    #[must_use]
+    pub fn matched_link<L: Link>(mut self) -> Self {
+        self.spec.upsert_link_type(L::definition());
+        self
+    }
     /// Bind one typed action handler.
     #[must_use]
     pub fn action<A, F>(mut self, handler: F) -> Self

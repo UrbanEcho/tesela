@@ -7,11 +7,12 @@ use crate::helpers::{
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
 use quote::quote;
+use syn::parse::Parse as _;
 use syn::{DeriveInput, Ident, LitStr, parse_macro_input};
 
 #[derive(Default)]
 struct Args {
-    key: Option<Ident>,
+    key: Vec<Ident>,
     name: Option<LitStr>,
     display: Option<LitStr>,
     description: Option<LitStr>,
@@ -27,9 +28,6 @@ pub(crate) fn expand(input: TokenStream) -> TokenStream {
 fn expand_checked(input: DeriveInput) -> syn::Result<TokenStream2> {
     let name = &input.ident;
     let args = parse_args(&input)?;
-    let key = args
-        .key
-        .ok_or_else(|| syn::Error::new(name.span(), "Object requires #[tesela(key = field)]"))?;
     let fields = match &input.data {
         syn::Data::Struct(data) => match &data.fields {
             syn::Fields::Named(fields) => fields.named.iter().collect::<Vec<_>>(),
@@ -42,17 +40,27 @@ fn expand_checked(input: DeriveInput) -> syn::Result<TokenStream2> {
             ));
         }
     };
-    let key_field = fields
+    let keys = args.key;
+    let key_types = keys
         .iter()
-        .find(|field| field.ident.as_ref() == Some(&key))
-        .ok_or_else(|| syn::Error::new(key.span(), "key does not name a struct field"))?;
-    let key_type = &key_field.ty;
+        .map(|key| {
+            fields
+                .iter()
+                .find(|field| field.ident.as_ref() == Some(key))
+                .map(|field| &field.ty)
+                .ok_or_else(|| syn::Error::new(key.span(), "key does not name a struct field"))
+        })
+        .collect::<syn::Result<Vec<_>>>()?;
+    let (key_type, key_value) = match (key_types.as_slice(), keys.as_slice()) {
+        ([ty], [key]) => (quote!(#ty), quote!(self.#key.clone())),
+        _ => (quote!((#(#key_types),*)), quote!((#(self.#keys.clone()),*))),
+    };
     let api_name = args
         .name
         .map_or_else(|| to_snake_case(&name.to_string()), |value| value.value());
     let display = option_string(args.display);
     let description = option_string(args.description);
-    let key_name = key.to_string();
+    let key_names: Vec<String> = keys.iter().map(ToString::to_string).collect();
     let mut properties = Vec::new();
     let mut accessors = Vec::new();
     let mut encoders = Vec::new();
@@ -87,7 +95,7 @@ fn expand_checked(input: DeriveInput) -> syn::Result<TokenStream2> {
         impl ::tesela::Object for #name {
             type Key = #key_type;
             fn definition() -> ::tesela::__private::ObjectType {
-                ::tesela::__private::ObjectType { api_name: ::tesela::__private::ApiName::new_unchecked(#api_name), display: #display, description: #description, primary_key: ::tesela::__private::ApiName::new_unchecked(#key_name), properties: vec![#(#properties),*], traits: Vec::new(), tags: Vec::new(), deprecated_at: None }
+                ::tesela::__private::ObjectType { api_name: ::tesela::__private::ApiName::new_unchecked(#api_name), display: #display, description: #description, primary_key: vec![#(::tesela::__private::ApiName::new_unchecked(#key_names)),*], properties: vec![#(#properties),*], traits: Vec::new(), tags: Vec::new(), deprecated_at: None }
             }
             fn api_name() -> ::tesela::__private::ApiName {
                 static NAME: ::std::sync::OnceLock<::tesela::__private::ApiName> = ::std::sync::OnceLock::new();
@@ -96,7 +104,7 @@ fn expand_checked(input: DeriveInput) -> syn::Result<TokenStream2> {
             fn encode_field(&self, name: &::tesela::__private::ApiName) -> Result<Option<::tesela::__private::Value>, ::tesela::Error> {
                 match name.as_str() { #(#lazy_fields)* _ => Ok(None) }
             }
-            fn key(&self) -> Result<Self::Key, ::tesela::Error> { Ok(self.#key.clone()) }
+            fn key(&self) -> Result<Self::Key, ::tesela::Error> { Ok(#key_value) }
             fn encode(&self) -> Result<std::collections::BTreeMap<::tesela::__private::ApiName, ::tesela::__private::Value>, ::tesela::Error> { let mut values = std::collections::BTreeMap::new(); #(#encoders)* Ok(values) }
             fn decode(mut record: ::tesela::__private::Record) -> Result<Self, ::tesela::Error> { #(#decoders)* Ok(Self { #(#initializers),* }) }
         }
@@ -109,7 +117,16 @@ fn parse_args(input: &DeriveInput) -> syn::Result<Args> {
     for attr in tesela_attrs(&input.attrs) {
         attr.parse_nested_meta(|meta| {
             if meta.path.is_ident("key") {
-                args.key = Some(meta.value()?.parse()?);
+                if meta.input.peek(syn::token::Paren) {
+                    let names;
+                    syn::parenthesized!(names in meta.input);
+                    args.key = names
+                        .parse_terminated(Ident::parse, syn::Token![,])?
+                        .into_iter()
+                        .collect();
+                } else {
+                    args.key = vec![meta.value()?.parse()?];
+                }
                 return Ok(());
             }
             if meta.path.is_ident("name") {

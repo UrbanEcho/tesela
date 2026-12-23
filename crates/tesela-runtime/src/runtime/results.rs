@@ -147,6 +147,11 @@ impl Runtime {
         sort: &[Sort],
         partial: bool,
     ) -> Result<ResultHandle, Error> {
+        if records.iter().any(|record| record.primary_key.is_null()) {
+            return Err(Error::unsupported(
+                "records without a primary key cannot be kept in a result handle",
+            ));
+        }
         self.handles.insert(context, |id| {
             ResultHandle::new(context, id, records, sort).map(|handle| handle.with_partial(partial))
         })
@@ -200,6 +205,7 @@ impl Runtime {
             InvocationOutput::Page(Page {
                 records,
                 next_cursor,
+                truncated: false,
             })
         } else {
             let input: CountByInput = serde_json::from_value(input)

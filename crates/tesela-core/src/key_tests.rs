@@ -52,7 +52,7 @@ fn equality_and_hashing_agree() {
 #[test]
 fn containers_fall_back_to_canonical_bytes() {
     let array = Key::from(&Value::from(vec![Value::integer(1), Value::integer(2)]));
-    assert!(matches!(array, Key::Bytes(_)));
+    assert!(matches!(array, Key::Tuple(_)));
     assert_eq!(array.to_string(), "[1,2]");
 }
 

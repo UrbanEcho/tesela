@@ -66,22 +66,22 @@ pub(super) fn validate_values(
             }
         }
         // A record whose key cannot be an identity cannot be addressed.
-        let primary_key = object_type.primary_key();
-        if let Some(value) = values.get(&primary_key.api_name)
-            && !value.is_null()
-            && tesela_core::Key::identity(value).is_err()
-        {
-            diagnostics.push(
-                Diagnostic::error(
-                    DiagnosticCode::InvalidProperty,
-                    format!(
-                        "primary key '{}' must be a scalar string, integer or boolean, got {}",
-                        primary_key.api_name,
-                        tesela_core::Key::from(value).type_name()
-                    ),
-                )
-                .with_api_name(primary_key.api_name.clone()),
-            );
+        for name in object_type.primary_key() {
+            if let Some(value) = values.get(name)
+                && !value.is_null()
+                && tesela_core::Key::identity(value).is_err()
+            {
+                diagnostics.push(
+                    Diagnostic::error(
+                        DiagnosticCode::InvalidProperty,
+                        format!(
+                            "primary key '{name}' must be a scalar string, integer or boolean, got {}",
+                            tesela_core::Key::from(value).type_name()
+                        ),
+                    )
+                    .with_api_name(name.clone()),
+                );
+            }
         }
     }
 

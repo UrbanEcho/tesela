@@ -53,61 +53,54 @@ pub(super) fn check_property(
     diagnostics
 }
 
-/// Resolve an object type's primary key, reporting it when it does not resolve.
-pub(super) fn primary_key_id(
-    name: &ApiName,
-    properties: &[CompiledProperty],
+/// Check that a declared primary key can identify records.
+pub(super) fn check_primary_key(
     object_type: &ObjectType,
+    properties: &[CompiledProperty],
     diagnostics: &mut Diagnostics,
-) -> PropertyId {
-    let found = properties
-        .iter()
-        .position(|property| property.api_name == *name);
-
-    let Some(index) = found else {
-        diagnostics.push(
-            Diagnostic::error(
+) {
+    let owner = &object_type.api_name;
+    let mut report = |code, message: String| {
+        diagnostics.push(Diagnostic::error(code, message).with_api_name(owner.clone()));
+    };
+    for (index, name) in object_type.primary_key.iter().enumerate() {
+        if object_type.primary_key[..index].contains(name) {
+            report(
+                DiagnosticCode::InvalidObjectType,
+                format!("object type '{owner}' names '{name}' twice in its primary key"),
+            );
+            continue;
+        }
+        let Some(property) = properties
+            .iter()
+            .find(|property| property.api_name == *name)
+        else {
+            report(
                 DiagnosticCode::BrokenReference,
                 format!(
-                    "object type '{}' has primary key '{name}', which is not one of its properties",
-                    object_type.api_name
+                    "object type '{owner}' has primary key '{name}', which is not one of its properties"
                 ),
-            )
-            .with_api_name(object_type.api_name.clone()),
-        );
-        return PropertyId::new(0);
-    };
-
-    let property = &properties[index];
-    if property.nullable {
-        diagnostics.push(
-            Diagnostic::error(
+            );
+            continue;
+        };
+        if property.nullable {
+            report(
                 DiagnosticCode::InvalidObjectType,
                 format!(
-                    "object type '{}' has nullable primary key '{name}'; a record's identity cannot be absent",
-                    object_type.api_name
+                    "object type '{owner}' has nullable primary key '{name}'; a record's identity cannot be absent"
                 ),
-            )
-            .with_api_name(object_type.api_name.clone()),
-        );
-    }
-    if matches!(
-        property.data_type,
-        DataType::Array | DataType::Geometry | DataType::Json | DataType::Vector(_)
-    ) {
-        diagnostics.push(
-            Diagnostic::error(
+            );
+        }
+        if !property.data_type.is_ordered() {
+            report(
                 DiagnosticCode::InvalidObjectType,
                 format!(
-                    "object type '{}' has primary key '{name}' of type {:?}; an identity must be a scalar",
-                    object_type.api_name, property.data_type
+                    "object type '{owner}' has primary key '{name}' of type {:?}; an identity must be a scalar",
+                    property.data_type
                 ),
-            )
-            .with_api_name(object_type.api_name.clone()),
-        );
+            );
+        }
     }
-
-    PropertyId::new(index as u32)
 }
 
 /// Lower a list of IR properties into compiled form.
@@ -124,7 +117,6 @@ pub(super) fn compile_properties(
         .collect()
 }
 
-/// Lower one IR property into compiled form.
 /// Re-home a trait's compiled property on an object type.
 ///
 /// A trait's properties are compiled once, against the trait, and then adopted
@@ -150,6 +142,7 @@ pub(super) fn adopt_property(
     }
 }
 
+/// Lower one IR property into compiled form.
 pub(super) fn compile_property(
     id: PropertyId,
     property: &Property,

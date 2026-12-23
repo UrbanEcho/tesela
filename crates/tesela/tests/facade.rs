@@ -10,7 +10,7 @@ struct Customer {
 }
 
 #[derive(Link)]
-#[tesela(from = Customer, to = Customer, cardinality = many)]
+#[tesela(from = Customer, to = Customer, cardinality = one_to_many)]
 struct Referrals;
 
 #[derive(Action)]

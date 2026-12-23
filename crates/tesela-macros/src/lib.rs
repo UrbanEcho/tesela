@@ -31,8 +31,9 @@ use proc_macro::TokenStream;
 /// Struct-level: `#[tesela(key = id, name = "...", display = "...", description = "...")]`
 /// Field-level: `#[tesela(nullable, data_type = tesela::model::DataType::TimestampTz, description = "...")]`
 ///
-/// `key` is required. A record's identity is part of its meaning, so
-/// the macro will not invent one.
+/// `key` names the field that identifies a value; write `key(a, b)` when several
+/// do together. Without it the object has no identity: it can be filtered,
+/// aggregated and linked by value, but not read or changed one by one.
 #[proc_macro_derive(Object, attributes(tesela))]
 pub fn derive_object(input: TokenStream) -> TokenStream {
     object_type_macro::expand(input)
@@ -46,7 +47,9 @@ pub fn derive_action(input: TokenStream) -> TokenStream {
 
 /// Derive a typed semantic link.
 ///
-/// Struct-level: `#[tesela(from = Source, to = Target, cardinality = many)]`.
+/// Struct-level: `#[tesela(from = Source, to = Target, matching(a = b, c = d),
+/// cardinality = many_to_one)]`. `matching` pairs source fields with the target
+/// fields they must equal.
 ///
 /// `from` and `to` are required. The derived link type is directional and
 /// carries no storage mapping: a host binds a link to a resolver by link id.

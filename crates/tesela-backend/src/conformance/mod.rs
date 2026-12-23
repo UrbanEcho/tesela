@@ -28,6 +28,7 @@ pub struct ConformanceFixture {
 pub fn verify(backend: &dyn Backend, fixture: &ConformanceFixture) -> Result<(), Error> {
     let context = ExecutionContext::trusted(Principal::new("conformance"), "conformance")?;
     let capabilities = backend.capabilities();
+    let key_fields = std::slice::from_ref(&fixture.primary_key);
     if capabilities.create {
         for (key, values) in &fixture.records {
             backend.create(&context, &fixture.object, key.clone(), values.clone())?;
@@ -144,7 +145,7 @@ pub fn verify(backend: &dyn Backend, fixture: &ConformanceFixture) -> Result<(),
         backend.upsert(&context, &fixture.object, key.clone(), values.clone(), None)?;
     }
     if capabilities.batch {
-        let result = backend.batch(&context, &fixture.object, &fixture.primary_key, &[])?;
+        let result = backend.batch(&context, &fixture.object, key_fields, &[])?;
         if result.rows_affected != Some(0) {
             return Err(Error::internal("empty batch was not atomic no-op"));
         }
@@ -156,7 +157,7 @@ pub fn verify(backend: &dyn Backend, fixture: &ConformanceFixture) -> Result<(),
             let failed = backend.batch(
                 &context,
                 &fixture.object,
-                &fixture.primary_key,
+                key_fields,
                 &[
                     Mutation::Create {
                         values: third_values,

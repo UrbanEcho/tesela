@@ -80,6 +80,7 @@ impl<L: Link> Plan for Traverse<L> {
             value: Page {
                 items,
                 next_cursor: execution.output.next_cursor,
+                truncated: execution.output.truncated,
             },
             receipt: execution.receipt,
             revision: None,

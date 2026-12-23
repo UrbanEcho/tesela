@@ -50,8 +50,9 @@ def _context(value: Mapping[str, Any]) -> Context:
 
 def _record(model: type, value: Any, revision: str | None = None) -> dict[str, Any]:
     values = encode_model(value)
-    return {"primary_key": values[getattr(model, "__tesela_key__")],
-            "values": values, "revision": revision}
+    keys = getattr(model, "__tesela_key__")
+    identity = {"primary_key": values[keys[0]] if len(keys) == 1 else [values[key] for key in keys]} if keys else {}
+    return {**identity, "values": values, "revision": revision}
 
 
 class _BackendAdapter:
@@ -187,7 +188,7 @@ class Runtime:
                           for model, implementation in objects.items()}
         self._native = _native.NativeRuntime(
             spec, native_objects, _PolicyAdapter(policy, resources),
-            links={link.name: _LinkAdapter(resolver) for link, resolver in (links or {}).items()},
+            links={link.name: _LinkAdapter(resolver) for link, resolver in (links or {}).items() if resolver is not None},
             actions={_name(action): _ActionAdapter(action, handler) for action, handler in (actions or {}).items()},
             max_query_limit=max_query_limit)
 
@@ -225,7 +226,7 @@ class Runtime:
         native, value, revision = self._execute(plan, context), None, None
         output = native["output"]
         if isinstance(plan, Query):
-            value = Page(tuple(_materialize(plan.model, item) for item in output["records"]), output.get("next_cursor"))
+            value = Page(tuple(_materialize(plan.model, item) for item in output["records"]), output.get("next_cursor"), output.get("truncated", False))
         elif isinstance(plan, Get):
             value = None if output is None else _materialize(plan.model, output)
             revision = None if output is None else output.get("revision")
@@ -237,7 +238,8 @@ class Runtime:
         elif isinstance(plan, Delete): value = None
         elif isinstance(plan, Batch): value = BatchResult(output.get("rows_affected"))
         elif isinstance(plan, Traverse):
-            value = Page(tuple(_materialize(plan.link.target, item) for item in output["records"]), output.get("next_cursor"))
+            value = Page(tuple(_materialize(plan.link.target, item) for item in output["records"]), output.get("next_cursor"),
+                         output.get("truncated", False))
         elif isinstance(plan, Aggregate): value = AggregationResult(tuple(output["groups"]))
         elif hasattr(type(plan), "__tesela_action__"):
             value = self._materialize_action(type(plan), output.get("output"))

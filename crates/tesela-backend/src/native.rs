@@ -17,14 +17,17 @@ use crate::residual::page_size;
 /// ignores the contract fails loudly instead of corrupting a walk. The page is
 /// then truncated and its cursor encodes the last returned row.
 ///
-/// `primary_key` names the property that holds a record's primary key.
+/// `primary_key` names the properties that hold a record's primary key. When
+/// there are none, rows may tie and the page can only report that it was
+/// truncated.
 pub fn native_page(
     scope: &str,
-    primary_key: &ApiName,
+    primary_key: &[ApiName],
     query: &Query,
     fetch: impl FnOnce(&Query) -> Result<Vec<Record>, Error>,
 ) -> Result<Page, Error> {
     let page = page_size(query)?;
+    let identified = !primary_key.is_empty();
     let position = query
         .cursor
         .as_ref()
@@ -32,7 +35,7 @@ pub fn native_page(
         .transpose()?;
     let filter = match &position {
         Some(position) => {
-            let after = position.to_filter(&query.sort, primary_key);
+            let after = position.to_filter(&query.sort, primary_key)?;
             Some(match query.filter.clone() {
                 Some(user) => Filter::and(vec![user, after]),
                 None => after,
@@ -48,14 +51,14 @@ pub fn native_page(
         fields: None,
     };
     let mut records = fetch(&pushdown)?;
-    let ordered = records
-        .windows(2)
-        .all(|pair| compare_records(&pair[0], &pair[1], &query.sort).is_lt())
-        && position.as_ref().is_none_or(|position| {
-            records
-                .first()
-                .is_none_or(|first| position.is_after(first, &query.sort))
-        });
+    let ordered = records.windows(2).all(|pair| {
+        let ordering = compare_records(&pair[0], &pair[1], &query.sort);
+        ordering.is_lt() || (!identified && ordering.is_eq())
+    }) && position.as_ref().is_none_or(|position| {
+        records
+            .first()
+            .is_none_or(|first| position.is_after(first, &query.sort))
+    });
     if !ordered || records.len() > page.saturating_add(1) {
         return Err(Error::adapter(
             "native backend returned rows out of keyset order",
@@ -65,10 +68,11 @@ pub fn native_page(
     records.truncate(page);
     let next_cursor = records
         .last()
-        .filter(|_| has_more)
+        .filter(|_| has_more && identified)
         .map(|last| Cursor::encode(scope, query.filter.as_ref(), &query.sort, last));
     Ok(Page {
         records,
         next_cursor,
+        truncated: has_more && !identified,
     })
 }

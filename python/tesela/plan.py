@@ -18,11 +18,14 @@ class Page(Generic[T]):
     """One page of results.
 
     `next_cursor` is opaque: pass it unchanged to `after()` to resume strictly
-    after this page's last row. It is `None` exactly when no further row exists.
+    after this page's last row. It is `None` when no further row can be reached;
+    `truncated` then tells whether more rows match, which happens only for
+    objects declared without a key.
     """
 
     items: tuple[T, ...]
     next_cursor: str | None = None
+    truncated: bool = False
 
     def __iter__(self) -> Iterator[T]:
         return iter(self.items)

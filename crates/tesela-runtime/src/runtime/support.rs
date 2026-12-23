@@ -88,17 +88,17 @@ pub(super) fn ensure_approval(
     }
 }
 
-/// Keep only the requested properties, always preserving the primary key.
+/// Keep only the requested properties and the primary key.
 pub(super) fn project_fields(
     records: &mut [Record],
     fields: Option<&[ApiName]>,
-    primary_key: &ApiName,
+    primary_key: &[ApiName],
 ) {
     let Some(fields) = fields else { return };
     for record in records {
         record
             .values
-            .retain(|name, _| name == primary_key || fields.contains(name));
+            .retain(|name, _| primary_key.contains(name) || fields.contains(name));
     }
 }
 
@@ -144,7 +144,7 @@ fn validate_new(
 ) -> Result<Key, Error> {
     object.apply_defaults(values);
     ontology.validate_create(object, values)?;
-    primary_key(object, values)
+    record_key(object, values)
 }
 
 /// Run a mutation that [`normalize_mutation`] already validated.
@@ -156,7 +156,7 @@ pub(super) fn apply_mutation(
 ) -> Result<MutationResult, Error> {
     match mutation {
         Mutation::Create { values } => {
-            let key = primary_key(object, &values)?;
+            let key = record_key(object, &values)?;
             backend.create(context, object.api_name(), key, values)
         }
         Mutation::Update {
@@ -186,7 +186,7 @@ pub(super) fn apply_mutation(
             expected_revision,
             ..
         } => {
-            let key = primary_key(object, &values)?;
+            let key = record_key(object, &values)?;
             backend.upsert(
                 context,
                 object.api_name(),
@@ -195,24 +195,19 @@ pub(super) fn apply_mutation(
                 expected_revision.as_ref(),
             )
         }
-        Mutation::Batch { items } => backend.batch(
-            context,
-            object.api_name(),
-            object.primary_key().api_name(),
-            &items,
-        ),
+        Mutation::Batch { items } => {
+            backend.batch(context, object.api_name(), object.primary_key(), &items)
+        }
     }
 }
 
-pub(super) fn primary_key(
+/// The key of a new record; null when its object type declares no identity.
+pub(super) fn record_key(
     object: &CompiledObjectType,
     values: &BTreeMap<ApiName, Value>,
 ) -> Result<Key, Error> {
-    let field = object.primary_key().api_name();
-    Key::identity(values.get(field).ok_or_else(|| {
-        Error::bad_request(format!("object '{object}' requires primary key '{field}'"))
-    })?)
-    .map_err(|error| Error::bad_request(format!("{object}.{field}: {error}")))
+    Record::key_of(object.primary_key(), values)
+        .map_err(|error| Error::bad_request(format!("{object}: {}", error.message())))
 }
 
 pub(super) fn value_fields(input: &Value) -> Result<BTreeMap<ApiName, Value>, Error> {

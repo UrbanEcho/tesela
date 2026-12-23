@@ -49,7 +49,7 @@ fn to_filter_agrees_with_is_after_in_the_residual_engine() {
             .decode("obj", None, &sort)
             .unwrap();
         let query = Query {
-            filter: Some(position.to_filter(&sort, &ApiName::from("id"))),
+            filter: Some(position.to_filter(&sort, &[ApiName::from("id")]).unwrap()),
             limit: Some(1000),
             ..Query::default()
         };

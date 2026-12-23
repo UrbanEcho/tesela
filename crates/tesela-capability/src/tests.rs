@@ -16,7 +16,7 @@ fn object(name: &'static str) -> ObjectType {
         api_name: ApiName::from(name),
         display: None,
         description: None,
-        primary_key: ApiName::from("id"),
+        primary_key: vec![ApiName::from("id")],
         properties: vec![Property {
             api_name: ApiName::from("id"),
             display: None,
